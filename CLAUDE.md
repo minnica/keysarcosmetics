@@ -710,6 +710,7 @@ La page `apps/payroll/src/app/(dashboard)/esquemas/page.tsx` guía la captura y 
 
 ### Documentación operativa de Payroll
 
+- El job `Authenticated production smoke` instala Chromium en Ubuntu 24.04, la misma imagen que usa la CI para las pruebas de interfaz.
 - Al aprobar, pagar o cancelar se bloquea la corrida en PostgreSQL y se registran los cambios y la auditoría en la misma transacción. El pago procesa las cuotas reservadas por lote, genera un recibo por línea y admite repetir la confirmación de una corrida ya pagada. El cliente espera hasta 120 segundos en las acciones de corrida. La prueba HTTP de cierres, reintentos, remanentes y reversión vive en `backend/api/src/services/payroll-settlement.integration.test.ts` y se ejecuta con `pnpm --filter @cosmetics/api test:integration` contra PostgreSQL desechable con `RUN_DATABASE_TESTS=true`.
 
 - `apps/payroll/PENDIENTES.md` registra despliegues por ambiente, el bucket pospuesto y las decisiones/preguntas de implementación.
