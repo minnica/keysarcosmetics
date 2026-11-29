@@ -92,7 +92,7 @@ jobs:
     name: Authenticated production smoke
     if: inputs.environment == 'production'
     needs: smoke
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: production
     env:
       API_BASE_URL: ${{ vars.API_BASE_URL }}
