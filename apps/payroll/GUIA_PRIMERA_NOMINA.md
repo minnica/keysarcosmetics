@@ -374,6 +374,8 @@ No aprobar únicamente para “ver qué pasa”. Para seguir probando cálculos 
 
 Una corrida aprobada todavía puede cancelarse. Al cancelarla se liberan movimientos, gastos y cuotas reservadas.
 
+Si al aprobar aparece un aviso de que cambiaron las cuotas, abre los préstamos de la persona indicada y coteja lo que ya se descontó en las quincenas anteriores. Recalcula el borrador y revisa el nuevo importe antes de aprobar.
+
 ## 12. Marcar la corrida como pagada
 
 Después de confirmar que el pago realmente se realizará, presionar **Marcar pagada**.
@@ -387,6 +389,8 @@ Este paso:
 - Hace que la corrida ya no pueda cancelarse.
 
 Para una prueba en desarrollo se puede ejecutar normalmente. En producción, no marcar como pagada antes de contar con autorización operativa.
+
+Si aparece un error al confirmar, vuelve a **Resumen**, actualiza y selecciona la misma quincena. Si figura **Pagada**, abre **Recibos** para comprobar el cierre. Si sigue **Aprobada**, comprueba los descuentos contra los pagos reales antes de reintentar. El registro de la nómina acredita lo capturado en el sistema. La transferencia se comprueba con su comprobante bancario.
 
 ## 13. Revisar reportes y recibos
 

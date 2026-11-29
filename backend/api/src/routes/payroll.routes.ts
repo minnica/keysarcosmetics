@@ -1943,6 +1943,19 @@ router.use(
       });
       return;
     }
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      ["P2028", "P2024", "P2034"].includes(error.code)
+    ) {
+      console.error("[payroll] Transacción interrumpida", error.code);
+      res.status(503).json({
+        success: false,
+        data: null,
+        message:
+          "No se pudo terminar la operación. Actualiza la pantalla y revisa el estado de la nómina antes de volver a confirmar.",
+      });
+      return;
+    }
     console.error("[payroll]", error);
     res.status(400).json({
       success: false,

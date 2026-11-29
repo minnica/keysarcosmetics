@@ -5,10 +5,13 @@ import {
 } from "@prisma/client";
 import { prisma } from "../prisma/client";
 import {
+  reservePayrollInstallments,
+  settlePayrollInstallments,
+} from "./payroll-installments";
+import {
   assertStandardPayrollPeriod,
   calculatePayroll,
   money,
-  nextPayrollPeriod,
   type CalculationEmployee,
   type PayrollWarning,
 } from "./payroll-calculation";
@@ -47,13 +50,14 @@ function jsonWarnings(value: Prisma.JsonValue | null): PayrollWarning[] {
 }
 
 function audit(
+  db: Prisma.TransactionClient,
   userId: string,
   entityType: string,
   entityId: string,
   action: string,
   metadata?: Prisma.InputJsonValue,
 ) {
-  return prisma.payrollAuditEvent.create({
+  return db.payrollAuditEvent.create({
     data: {
       userId,
       entityType,
@@ -704,7 +708,7 @@ export async function recalculatePayrollRun(runId: string, userId: string) {
   });
 
   await prisma.payrollRun.update({
-    where: { id: run.id },
+    where: { id: run.id, status: "DRAFT" },
     data: {
       salesWithVat: result.salesWithVat,
       salesWithoutVat: result.salesWithoutVat,
@@ -743,7 +747,9 @@ export async function recalculatePayrollRun(runId: string, userId: string) {
       },
     },
   });
-  await audit(userId, "PayrollRun", run.id, "RECALCULATED", { mode: run.mode });
+  await audit(prisma, userId, "PayrollRun", run.id, "RECALCULATED", {
+    mode: run.mode,
+  });
   return getPayrollRun(run.id);
 }
 
@@ -775,7 +781,7 @@ export async function createPayrollRun(
   const run = await prisma.payrollRun.create({
     data: { ...input, vatRate: VAT_RATE, createdById: userId },
   });
-  await audit(userId, "PayrollRun", run.id, "CREATED");
+  await audit(prisma, userId, "PayrollRun", run.id, "CREATED");
   return recalculatePayrollRun(run.id, userId);
 }
 
@@ -792,252 +798,159 @@ export async function updateDraftPayrollRun(
     throw new Error(
       "El día de pago no puede ser anterior al fin de la quincena.",
     );
-  await prisma.payrollRun.update({ where: { id: run.id }, data: input });
+  await prisma.payrollRun.update({
+    where: { id: run.id, status: "DRAFT" },
+    data: input,
+  });
   return recalculatePayrollRun(run.id, userId);
 }
 
-export async function approvePayrollRun(runId: string, userId: string) {
-  const run = await getPayrollRun(runId);
+const runTransactionOptions = { maxWait: 5_000, timeout: 30_000 };
+
+async function lockPayrollRun(tx: Prisma.TransactionClient, runId: string) {
+  const [run] = await tx.$queryRaw<
+    {
+      id: string;
+      status: PayrollRunStatus;
+      periodStart: Date;
+      periodEnd: Date;
+    }[]
+  >`SELECT id, status, "periodStart", "periodEnd" FROM "PayrollRun" WHERE id = ${runId} FOR UPDATE`;
   if (!run) throw new Error("Corrida no encontrada.");
-  if (run.status !== "DRAFT")
-    throw new Error("Solo una corrida en borrador puede aprobarse.");
-  if (run.lines.length === 0)
-    throw new Error("La corrida no contiene empleados.");
-  const approvalWarnings = run.lines
-    .flatMap((line) => jsonWarnings(line.warnings))
-    .filter((item) => item.blockingApproval);
-  if (approvalWarnings.length > 0)
-    throw new Error(
-      approvalWarnings[0]?.message ??
-        "La corrida tiene errores que impiden aprobarla.",
-    );
+  return run;
+}
 
-  const range = { gte: run.periodStart, lt: endExclusive(run.periodEnd) };
-  const movements = await prisma.payrollMovement.findMany({
-    where: { date: range, status: "APPROVED", payrollRunId: null },
-    include: { attachments: { select: { id: true } } },
-  });
-  const missingEvidence = movements.find(
-    (movement) =>
-      (movement.kind === "PER_DIEM" || movement.kind === "SUPPLIES") &&
-      movement.attachments.length === 0,
-  );
-  if (missingEvidence)
-    throw new Error(
-      `El movimiento ${missingEvidence.concept} requiere un comprobante antes de aprobar la corrida.`,
-    );
+const settlementLineSelect = {
+  id: true,
+  employeeId: true,
+  employeeName: true,
+  loanPayment: true,
+  totalPayment: true,
+  warnings: true,
+} satisfies Prisma.PayrollRunLineSelect;
 
+export async function approvePayrollRun(runId: string, userId: string) {
   await prisma.$transaction(async (tx) => {
+    const run = await lockPayrollRun(tx, runId);
+    if (run.status === "APPROVED") return;
+    if (run.status !== "DRAFT")
+      throw new Error("Solo una corrida en borrador puede aprobarse.");
+    const lines = await tx.payrollRunLine.findMany({
+      where: { payrollRunId: runId },
+      select: settlementLineSelect,
+    });
+    if (!lines.length) throw new Error("La corrida no contiene empleados.");
+    const warning = lines
+      .flatMap((line) => jsonWarnings(line.warnings))
+      .find((w) => w.blockingApproval);
+    if (warning)
+      throw new Error(
+        warning.message ?? "La corrida tiene errores que impiden aprobarla.",
+      );
+
+    const range = { gte: run.periodStart, lt: endExclusive(run.periodEnd) };
+    const movements = await tx.payrollMovement.findMany({
+      where: { date: range, status: "APPROVED", payrollRunId: null },
+      select: {
+        id: true,
+        kind: true,
+        concept: true,
+        _count: { select: { attachments: true } },
+      },
+    });
+    const missingEvidence = movements.find(
+      (m) =>
+        (m.kind === "PER_DIEM" || m.kind === "SUPPLIES") &&
+        m._count.attachments === 0,
+    );
+    if (missingEvidence)
+      throw new Error(
+        `El movimiento ${missingEvidence.concept} requiere un comprobante antes de aprobar la corrida.`,
+      );
+
+    await reservePayrollInstallments(tx, runId, run.periodEnd, lines);
+    await tx.payrollMovement.updateMany({
+      where: { id: { in: movements.map((m) => m.id) }, payrollRunId: null },
+      data: { payrollRunId: runId },
+    });
+    await tx.payrollExpense.updateMany({
+      where: { date: range, deletedAt: null, payrollRunId: null },
+      data: { payrollRunId: runId },
+    });
     await tx.payrollRun.update({
-      where: { id: run.id },
+      where: { id: runId },
       data: {
         status: "APPROVED",
         approvedById: userId,
         approvedAt: new Date(),
       },
     });
-    await tx.payrollMovement.updateMany({
-      where: {
-        id: { in: movements.map((movement) => movement.id) },
-        payrollRunId: null,
-      },
-      data: { payrollRunId: run.id },
-    });
-    await tx.payrollExpense.updateMany({
-      where: { date: range, deletedAt: null, payrollRunId: null },
-      data: { payrollRunId: run.id },
-    });
-    for (const line of run.lines) {
-      let remainingPayment = line.loanPayment;
-      if (!remainingPayment.greaterThan(0)) continue;
-
-      const dueInstallments = await tx.loanAdvanceInstallment.findMany({
-        where: {
-          periodEnd: { lte: run.periodEnd },
-          status: "SCHEDULED",
-          payrollRunId: null,
-          loanAdvance: {
-            employeeId: line.employeeId,
-            status: "PENDING",
-          },
-        },
-        orderBy: [{ periodStart: "asc" }, { sequence: "asc" }],
-      });
-
-      for (const installment of dueInstallments) {
-        if (!remainingPayment.greaterThan(0)) break;
-        const appliedAmount = Prisma.Decimal.min(
-          installment.amount,
-          remainingPayment,
-        );
-
-        await tx.loanAdvanceInstallment.update({
-          where: { id: installment.id },
-          data: {
-            status: "RESERVED",
-            payrollRunId: run.id,
-          },
-        });
-
-        remainingPayment = remainingPayment.minus(appliedAmount);
-      }
-
-      if (remainingPayment.greaterThan(0)) {
-        throw new Error(
-          `No fue posible reservar el descuento de préstamo de ${line.employeeName}. Recalcula la corrida e inténtalo nuevamente.`,
-        );
-      }
-    }
-  });
-  await audit(userId, "PayrollRun", run.id, "APPROVED");
-  return getPayrollRun(run.id);
+    await audit(tx, userId, "PayrollRun", runId, "APPROVED");
+  }, runTransactionOptions);
+  return getPayrollRun(runId);
 }
 
 export async function payPayrollRun(runId: string, userId: string) {
-  const run = await getPayrollRun(runId);
-  if (!run) throw new Error("Corrida no encontrada.");
-  if (run.status !== "APPROVED")
-    throw new Error("Solo una corrida aprobada puede marcarse como pagada.");
-  const paymentWarnings = run.lines
-    .flatMap((line) => jsonWarnings(line.warnings))
-    .filter((item) => item.blockingPayment);
-  if (paymentWarnings.length > 0)
-    throw new Error(
-      paymentWarnings[0]?.message ??
-        "Faltan datos bancarios para pagar la corrida.",
-    );
-
   await prisma.$transaction(async (tx) => {
-    const reservedInstallments = await tx.loanAdvanceInstallment.findMany({
-      where: { payrollRunId: run.id, status: "RESERVED" },
+    const run = await lockPayrollRun(tx, runId);
+    if (run.status === "PAID") return;
+    if (run.status !== "APPROVED")
+      throw new Error("Solo una corrida aprobada puede marcarse como pagada.");
+
+    const lines = await tx.payrollRunLine.findMany({
+      where: { payrollRunId: runId },
+      select: settlementLineSelect,
     });
-    const paidAt = new Date();
-    for (const line of run.lines) {
-      let remainingPayment = line.loanPayment;
-      if (!remainingPayment.greaterThan(0)) continue;
-
-      const employeeInstallments = await tx.loanAdvanceInstallment.findMany({
-        where: {
-          payrollRunId: run.id,
-          status: "RESERVED",
-          loanAdvance: { employeeId: line.employeeId },
-        },
-        orderBy: [{ periodStart: "asc" }, { sequence: "asc" }],
-      });
-
-      for (const installment of employeeInstallments) {
-        if (!remainingPayment.greaterThan(0)) break;
-        const appliedAmount = Prisma.Decimal.min(
-          installment.amount,
-          remainingPayment,
-        );
-        const deferredAmount = installment.amount.minus(appliedAmount);
-
-        await tx.loanAdvanceInstallment.update({
-          where: { id: installment.id },
-          data: {
-            amount: appliedAmount,
-            status: "PAID",
-            paidAt,
-          },
-        });
-
-        if (deferredAmount.greaterThan(0)) {
-          const nextPeriod = nextPayrollPeriod(run.periodStart);
-          const lastInstallment = await tx.loanAdvanceInstallment.findFirst({
-            where: { loanAdvanceId: installment.loanAdvanceId },
-            orderBy: { sequence: "desc" },
-            select: { sequence: true },
-          });
-          await tx.loanAdvanceInstallment.create({
-            data: {
-              loanAdvanceId: installment.loanAdvanceId,
-              sequence: (lastInstallment?.sequence ?? 0) + 1,
-              periodStart: nextPeriod.periodStart,
-              periodEnd: nextPeriod.periodEnd,
-              amount: deferredAmount,
-            },
-          });
-        }
-
-        remainingPayment = remainingPayment.minus(appliedAmount);
-      }
-
-      if (remainingPayment.greaterThan(0)) {
-        throw new Error(
-          `No fue posible liquidar el descuento de préstamo de ${line.employeeName}. Cancela la aprobación, recalcula e inténtalo nuevamente.`,
-        );
-      }
-    }
-
-    for (const loanId of [
-      ...new Set(reservedInstallments.map((item) => item.loanAdvanceId)),
-    ]) {
-      const loanInstallments = await tx.loanAdvanceInstallment.findMany({
-        where: { loanAdvanceId: loanId },
-      });
-      const paidAmount = loanInstallments
-        .filter((item) => item.status === "PAID")
-        .reduce((sum, item) => sum.plus(item.amount), new Prisma.Decimal(0));
-      const loan = await tx.loanAdvance.findUniqueOrThrow({
-        where: { id: loanId },
-      });
-      const balance = Prisma.Decimal.max(
-        new Prisma.Decimal(0),
-        loan.requestedAmount.minus(paidAmount),
+    const warning = lines
+      .flatMap((line) => jsonWarnings(line.warnings))
+      .find((w) => w.blockingPayment);
+    if (warning)
+      throw new Error(
+        warning.message ?? "Faltan datos bancarios para pagar la corrida.",
       );
-      await tx.loanAdvance.update({
-        where: { id: loanId },
-        data: {
-          paidAmount,
-          balance,
-          ...(balance.isZero() ? { status: "PAID" } : {}),
-        },
-      });
-    }
+
+    const paidAt = new Date();
+    await settlePayrollInstallments(tx, runId, run.periodStart, paidAt, lines);
     await tx.payrollReceipt.createMany({
-      data: run.lines
-        .filter((line) => !line.receipt)
-        .map((line) => ({ payrollRunLineId: line.id })),
+      data: lines.map((line) => ({ payrollRunLineId: line.id })),
       skipDuplicates: true,
     });
     await tx.payrollRun.update({
-      where: { id: run.id },
-      data: { status: "PAID", paidById: userId, paidAt: new Date() },
+      where: { id: runId },
+      data: { status: "PAID", paidById: userId, paidAt },
     });
-  });
-  await audit(userId, "PayrollRun", run.id, "PAID");
-  return getPayrollRun(run.id);
+    await audit(tx, userId, "PayrollRun", runId, "PAID");
+  }, runTransactionOptions);
+  return getPayrollRun(runId);
 }
 
 export async function cancelPayrollRun(runId: string, userId: string) {
-  const run = await prisma.payrollRun.findUnique({ where: { id: runId } });
-  if (!run) throw new Error("Corrida no encontrada.");
-  if (run.status === "PAID")
-    throw new Error("Una corrida pagada no puede cancelarse.");
-  if (run.status === "CANCELED")
-    throw new Error("La corrida ya está cancelada.");
+  await prisma.$transaction(async (tx) => {
+    const run = await lockPayrollRun(tx, runId);
+    if (run.status === "PAID")
+      throw new Error("Una corrida pagada no puede cancelarse.");
+    if (run.status === "CANCELED")
+      throw new Error("La corrida ya está cancelada.");
 
-  await prisma.$transaction([
-    prisma.payrollMovement.updateMany({
-      where: { payrollRunId: run.id },
+    await tx.payrollMovement.updateMany({
+      where: { payrollRunId: runId },
       data: { payrollRunId: null },
-    }),
-    prisma.payrollExpense.updateMany({
-      where: { payrollRunId: run.id },
+    });
+    await tx.payrollExpense.updateMany({
+      where: { payrollRunId: runId },
       data: { payrollRunId: null },
-    }),
-    prisma.loanAdvanceInstallment.updateMany({
-      where: { payrollRunId: run.id, status: "RESERVED" },
+    });
+    await tx.loanAdvanceInstallment.updateMany({
+      where: { payrollRunId: runId, status: "RESERVED" },
       data: { payrollRunId: null, status: "SCHEDULED" },
-    }),
-    prisma.payrollRun.update({
-      where: { id: run.id },
+    });
+    await tx.payrollRun.update({
+      where: { id: runId },
       data: { status: "CANCELED", canceledAt: new Date() },
-    }),
-  ]);
-  await audit(userId, "PayrollRun", run.id, "CANCELED");
-  return getPayrollRun(run.id);
+    });
+    await audit(tx, userId, "PayrollRun", runId, "CANCELED");
+  }, runTransactionOptions);
+  return getPayrollRun(runId);
 }
 
 export function requireRunStatus(
