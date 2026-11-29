@@ -41,7 +41,7 @@ interface ApiResponse<T> {
   message: string;
 }
 
-const PAYROLL_CALCULATION_TIMEOUT_MS = 120_000;
+const PAYROLL_RUN_TIMEOUT_MS = 120_000;
 
 const n = (value: unknown) => Number(value ?? 0);
 const d = (value: unknown) =>
@@ -779,7 +779,7 @@ export function PayrollDataProvider({
         const response = await api.post<ApiResponse<any>>(
           "/api/payroll/runs",
           input,
-          { timeout: PAYROLL_CALCULATION_TIMEOUT_MS },
+          { timeout: PAYROLL_RUN_TIMEOUT_MS },
         );
         await refreshAll();
         await loadRun(response.data.data.id);
@@ -788,20 +788,16 @@ export function PayrollDataProvider({
         if (!selectedRun) throw new Error("Selecciona una corrida.");
         await reload(() =>
           api.put(`/api/payroll/runs/${selectedRun.id}`, input, {
-            timeout: PAYROLL_CALCULATION_TIMEOUT_MS,
+            timeout: PAYROLL_RUN_TIMEOUT_MS,
           }),
         );
       },
       runAction: async (action) => {
         if (!selectedRun) throw new Error("Selecciona una corrida.");
         await reload(() =>
-          api.post(
-            `/api/payroll/runs/${selectedRun.id}/${action}`,
-            undefined,
-            action === "recalculate"
-              ? { timeout: PAYROLL_CALCULATION_TIMEOUT_MS }
-              : undefined,
-          ),
+          api.post(`/api/payroll/runs/${selectedRun.id}/${action}`, undefined, {
+            timeout: PAYROLL_RUN_TIMEOUT_MS,
+          }),
         );
       },
       setReceiptStatus: async (id, status) =>
