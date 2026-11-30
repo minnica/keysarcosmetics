@@ -501,6 +501,7 @@ model PayrollRunLine {
   perDiem            Decimal                @default(0) @db.Decimal(14, 2)
   supplies           Decimal                @default(0) @db.Decimal(14, 2)
   loanPayment        Decimal                @default(0) @db.Decimal(14, 2)
+  loanInstallmentPlan Json?
   totalPayment       Decimal                @default(0) @db.Decimal(14, 2)
   warnings           Json?
   branchLines        PayrollRunBranchLine[]

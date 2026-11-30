@@ -1,5 +1,7 @@
 "use client";
 
+import { mapInstallmentPlan } from "@/lib/payroll-run-mappers";
+
 import {
   createContext,
   useCallback,
@@ -260,6 +262,7 @@ function mapRunLine(raw: any): PayrollRunLine {
     perDiem: n(raw.perDiem),
     supplies: n(raw.supplies),
     loanPayment: n(raw.loanPayment),
+    loanInstallmentPlan: mapInstallmentPlan(raw.loanInstallmentPlan),
     totalPayment: n(raw.totalPayment),
     warnings: Array.isArray(raw.warnings) ? raw.warnings : [],
     branchLines,

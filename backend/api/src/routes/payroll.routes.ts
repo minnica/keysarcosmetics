@@ -12,9 +12,11 @@ import type { PayrollScreenKey } from "@cosmetics/types";
 import { authMiddleware } from "../middlewares/auth.middleware";
 import {
   PAYROLL_ACCESS_SCREEN_ORDER,
+  hasAnyPayrollScreenAccess,
   isPayrollReadMethod,
   requireAnyPayrollScreenAccess,
   requireAnyPayrollScreenWriteAccess,
+  resolveAccessForRequest,
 } from "../lib/access";
 import { prisma } from "../prisma/client";
 import {
@@ -1508,42 +1510,49 @@ router.post(
   }),
 );
 
+async function lockLoanForChange(tx: Prisma.TransactionClient, id: string) {
+  await tx.$queryRaw`SELECT id FROM "LoanAdvance" WHERE id = ${id} FOR UPDATE`;
+  return tx.loanAdvance.findUniqueOrThrow({
+    where: { id },
+    include: { installments: { select: { status: true } } },
+  });
+}
+
 router.put(
   "/loans/:id",
   asyncRoute(async (req, res) => {
     const input = loanSchema.parse(req.body);
-    const current = await prisma.loanAdvance.findUniqueOrThrow({
-      where: { id: req.params["id"] },
-      include: { installments: true },
-    });
-    if (current.installments.some((item) => item.status !== "SCHEDULED"))
-      throw new Error(
-        "El préstamo ya tiene cuotas reservadas o pagadas y no puede editarse.",
-      );
     const schedule = generateInstallmentSchedule(
       input.requestedAmount,
       input.installmentCount,
       parseDate(input.firstPeriodStart),
     );
-    const loan = await prisma.loanAdvance.update({
-      where: { id: current.id },
-      data: {
-        requestedAt: parseDate(input.requestedAt),
-        employeeId: input.employeeId,
-        kind: input.kind,
-        requestedAmount: input.requestedAmount,
-        installmentCount: input.installmentCount,
-        installmentAmount: schedule[0]?.amount ?? input.requestedAmount,
-        balance: input.requestedAmount,
-        notes: normalizeText(input.notes),
-        installments: { deleteMany: {}, create: schedule },
-      },
-      include: {
-        employee: true,
-        installments: {
-          orderBy: [{ periodStart: "asc" }, { sequence: "asc" }],
+    const loan = await prisma.$transaction(async (tx) => {
+      const current = await lockLoanForChange(tx, req.params["id"]!);
+      if (current.installments.some((item) => item.status !== "SCHEDULED"))
+        throw new Error(
+          "El préstamo ya tiene cuotas reservadas o pagadas y no puede editarse.",
+        );
+      return tx.loanAdvance.update({
+        where: { id: current.id },
+        data: {
+          requestedAt: parseDate(input.requestedAt),
+          employeeId: input.employeeId,
+          kind: input.kind,
+          requestedAmount: input.requestedAmount,
+          installmentCount: input.installmentCount,
+          installmentAmount: schedule[0]?.amount ?? input.requestedAmount,
+          balance: input.requestedAmount,
+          notes: normalizeText(input.notes),
+          installments: { deleteMany: {}, create: schedule },
         },
-      },
+        include: {
+          employee: true,
+          installments: {
+            orderBy: [{ periodStart: "asc" }, { sequence: "asc" }],
+          },
+        },
+      });
     });
     ok(res, loan, "Préstamo o adelanto actualizado.");
   }),
@@ -1552,20 +1561,17 @@ router.put(
 router.delete(
   "/loans/:id",
   asyncRoute(async (req, res) => {
-    const current = await prisma.loanAdvance.findUniqueOrThrow({
-      where: { id: req.params["id"] },
-      include: { installments: true },
-    });
-    if (
-      current.installments.some(
-        (item) => item.status === "PAID" || item.status === "RESERVED",
-      )
-    ) {
-      throw new Error(
-        "No puede cancelarse un préstamo con cuotas reservadas o pagadas.",
-      );
-    }
     const loan = await prisma.$transaction(async (tx) => {
+      const current = await lockLoanForChange(tx, req.params["id"]!);
+      if (
+        current.installments.some(
+          (item) => item.status === "PAID" || item.status === "RESERVED",
+        )
+      ) {
+        throw new Error(
+          "No puede cancelarse un préstamo con cuotas reservadas o pagadas.",
+        );
+      }
       await tx.loanAdvanceInstallment.updateMany({
         where: { loanAdvanceId: current.id },
         data: { status: "CANCELED" },
@@ -1583,14 +1589,12 @@ router.patch(
   "/loans/:id/status",
   asyncRoute(async (req, res) => {
     const { status } = z.object({ status: z.enum(["LOST"]) }).parse(req.body);
-    const current = await prisma.loanAdvance.findUniqueOrThrow({
-      where: { id: req.params["id"] },
-    });
-    if (current.status !== "PENDING")
-      throw new Error(
-        "Solo un préstamo pendiente puede marcarse como perdido.",
-      );
     const loan = await prisma.$transaction(async (tx) => {
+      const current = await lockLoanForChange(tx, req.params["id"]!);
+      if (current.status !== "PENDING")
+        throw new Error(
+          "Solo un préstamo pendiente puede marcarse como perdido.",
+        );
       await tx.loanAdvanceInstallment.updateMany({
         where: { loanAdvanceId: current.id, status: "SCHEDULED" },
         data: { status: "CANCELED" },
@@ -1621,7 +1625,11 @@ router.get(
 router.get(
   "/runs/:id",
   asyncRoute(async (req, res) => {
-    const run = await getPayrollRun(req.params["id"]!);
+    const access = await resolveAccessForRequest(req);
+    const includeLoanDetails = Boolean(
+      access && hasAnyPayrollScreenAccess(access, ["payroll/prestamos-adelantos"]),
+    );
+    const run = await getPayrollRun(req.params["id"]!, includeLoanDetails);
     if (!run) {
       res.status(404).json({
         success: false,
@@ -1867,6 +1875,7 @@ router.get(
       orderBy: { createdAt: "desc" },
       include: {
         payrollRunLine: {
+          omit: { loanInstallmentPlan: true },
           include: {
             payrollRun: true,
             branchLines: { orderBy: { branchName: "asc" } },

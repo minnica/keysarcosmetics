@@ -33,6 +33,28 @@ function warningsValue(value: unknown): PayrollWarning[] {
   return Array.isArray(value) ? (value as PayrollWarning[]) : [];
 }
 
+export function mapInstallmentPlan(
+  raw: unknown,
+): NonNullable<PayrollRunLine["loanInstallmentPlan"]> {
+  return arrayValue(raw).flatMap((item) => {
+    const entry = recordValue(item);
+    if (
+      typeof entry.installmentId !== "string" ||
+      (entry.kind !== "LOAN" && entry.kind !== "PAYROLL_ADVANCE")
+    )
+      return [];
+    return [
+      {
+        installmentId: entry.installmentId,
+        kind: entry.kind,
+        requestedAt: dateValue(entry.requestedAt),
+        periodStart: dateValue(entry.periodStart),
+        amount: numberValue(entry.amount),
+      },
+    ];
+  });
+}
+
 export function mapPayrollRunLine(raw: unknown): PayrollRunLine {
   const source = recordValue(raw);
   const employeeId = stringValue(source.employeeId);
@@ -90,6 +112,7 @@ export function mapPayrollRunLine(raw: unknown): PayrollRunLine {
     perDiem: numberValue(source.perDiem),
     supplies: numberValue(source.supplies),
     loanPayment: numberValue(source.loanPayment),
+    loanInstallmentPlan: mapInstallmentPlan(source.loanInstallmentPlan),
     totalPayment: numberValue(source.totalPayment),
     warnings: warningsValue(source.warnings),
     branchLines,
