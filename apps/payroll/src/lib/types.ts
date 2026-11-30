@@ -257,6 +257,13 @@ export interface PayrollRunLine {
   perDiem: number;
   supplies: number;
   loanPayment: number;
+  loanInstallmentPlan?: {
+    installmentId: string;
+    kind: "LOAN" | "PAYROLL_ADVANCE";
+    requestedAt: string;
+    periodStart: string;
+    amount: number;
+  }[];
   totalPayment: number;
   warnings: PayrollWarning[];
   branchLines: PayrollRunBranchLine[];
