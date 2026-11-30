@@ -430,6 +430,9 @@ La API cubre bootstrap de fuentes compartidas; CRUD de catálogos, esquemas/vers
 
 ### Reglas de cálculo y ciclo de vida
 
+- Al calcular el borrador, cada línea guarda las cuotas elegidas en `PayrollRunLine.loanInstallmentPlan`, con los importes aplicados y el saldo diferido. Aprobar o pagar exige que las cuotas coincidan con las revisadas. Si cambia la asignación, Nómina debe recalcular el borrador y revisar el detalle en **Resumen → Préstamo / Adelanto** antes de aprobar.
+- Un borrador anterior a esta migración con descuentos necesita recalcularse antes de aprobar. Las corridas ya aprobadas conservan sus cuotas reservadas. El desglose por solicitud requiere permiso de lectura de **Préstamos y adelantos**.
+
 - Solo se aceptan quincenas completas: días 1–15 o 16–último día del mes. El sueldo quincenal es `Empleado.sueldo / 2`; sueldo nulo equivale a cero y genera advertencia.
 - Resumen ofrece las quincenas estándar de los últimos 12 meses. Seleccionar un periodo existente abre su corrida; seleccionar uno vacío limpia la corrida activa y permite crear el borrador histórico. El periodo de una corrida existente no se muta.
 - Cada corrida elige `WITH_VAT` o `WITHOUT_VAT`. Con IVA se usa venta bruta; sin IVA se usa `venta / 1.16`. La misma base selecciona el rango y calcula `base × tasa`.

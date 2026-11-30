@@ -5,6 +5,7 @@ import {
 } from "@prisma/client";
 import { prisma } from "../prisma/client";
 import {
+  allocateInstallments,
   reservePayrollInstallments,
   settlePayrollInstallments,
 } from "./payroll-installments";
@@ -81,10 +82,16 @@ export const payrollRunInclude = {
   paidBy: { select: { id: true, nombre: true } },
 } satisfies Prisma.PayrollRunInclude;
 
-export async function getPayrollRun(id: string) {
+export async function getPayrollRun(id: string, includeLoanDetails = false) {
   return prisma.payrollRun.findUnique({
     where: { id },
-    include: payrollRunInclude,
+    include: {
+      ...payrollRunInclude,
+      lines: {
+        ...payrollRunInclude.lines,
+        omit: { loanInstallmentPlan: !includeLoanDetails },
+      },
+    },
   });
 }
 
@@ -316,12 +323,23 @@ async function calculatePayrollPeriod(input: {
     (sum, expense) => sum.plus(expense.amount),
     virtualRecurringTotal,
   );
-  return calculatePayroll({
+  const result = calculatePayroll({
     mode: input.mode,
     vatRate: input.vatRate,
     employees: calculationEmployees,
     expenseTotal,
   });
+  const plans = input.runId
+    ? allocateInstallments(
+        result.lines,
+        employees.flatMap((employee) =>
+          employee.payrollLoans.flatMap((loan) =>
+            loan.installments.map((item) => ({ ...item, loanAdvance: loan })),
+          ),
+        ),
+      ).plans
+    : undefined;
+  return { result, plans };
 }
 
 export async function getLivePayrollPreview(input: {
@@ -329,7 +347,7 @@ export async function getLivePayrollPreview(input: {
   periodEnd: Date;
   mode: "WITH_VAT" | "WITHOUT_VAT";
 }) {
-  const result = await calculatePayrollPeriod({
+  const { result } = await calculatePayrollPeriod({
     ...input,
     vatRate: VAT_RATE,
     includeAllPeriodSources: true,
@@ -387,7 +405,7 @@ export async function getMonthlyPayrollSummary(month: string) {
         run.periodEnd.getTime() === period.periodEnd.getTime(),
     );
     if (hasRun || period.periodEnd >= today) continue;
-    const result = await calculatePayrollPeriod({
+    const { result } = await calculatePayrollPeriod({
       ...period,
       mode,
       vatRate: VAT_RATE,
@@ -605,7 +623,7 @@ export async function getPayrollOverview(input: {
       ),
     );
     const commissionEmployeeIds = new Set(
-      calculations.flatMap((calculation) =>
+      calculations.flatMap(({ result: calculation }) =>
         calculation.lines
           .filter((line) => {
             if (line.schemeName == null) return false;
@@ -618,7 +636,7 @@ export async function getPayrollOverview(input: {
       ),
     );
     const rowMap = new Map<string, PayrollOverviewRow>();
-    for (const calculation of calculations) {
+    for (const { result: calculation } of calculations) {
       for (const line of calculation.lines) {
         if (!commissionEmployeeIds.has(line.employeeId)) continue;
         const current = rowMap.get(line.employeeId) ?? {
@@ -699,7 +717,7 @@ export async function recalculatePayrollRun(runId: string, userId: string) {
   if (!run) throw new Error("Corrida no encontrada.");
   if (run.status !== "DRAFT")
     throw new Error("Solo las corridas en borrador pueden recalcularse.");
-  const result = await calculatePayrollPeriod({
+  const { result, plans } = await calculatePayrollPeriod({
     periodStart: run.periodStart,
     periodEnd: run.periodEnd,
     mode: run.mode,
@@ -740,6 +758,7 @@ export async function recalculatePayrollRun(runId: string, userId: string) {
           perDiem: line.perDiem,
           supplies: line.supplies,
           loanPayment: line.loanPayment,
+          loanInstallmentPlan: plans?.get(line.employeeId) ?? [],
           totalPayment: line.totalPayment,
           warnings: line.warnings as unknown as Prisma.InputJsonValue,
           branchLines: { create: line.branchLines },
@@ -825,6 +844,7 @@ const settlementLineSelect = {
   employeeId: true,
   employeeName: true,
   loanPayment: true,
+  loanInstallmentPlan: true,
   totalPayment: true,
   warnings: true,
 } satisfies Prisma.PayrollRunLineSelect;

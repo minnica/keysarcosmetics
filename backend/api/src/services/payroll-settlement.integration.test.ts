@@ -58,18 +58,24 @@ integration("Cierre de nómina por HTTP con PostgreSQL", () => {
   });
 
   afterEach(async () => {
+    if (!userId) return;
+    const runIds = await prisma.payrollRun.findMany({
+      where: { createdById: userId },
+      select: { id: true },
+    });
+    const runs = { in: runIds.map((run) => run.id) };
     const id = { startsWith: prefix };
     await prisma.payrollAuditEvent.deleteMany({
-      where: { entityType: "PayrollRun", entityId: id },
+      where: { entityType: "PayrollRun", entityId: runs },
     });
     await prisma.payrollReceipt.deleteMany({
-      where: { payrollRunLine: { payrollRunId: id } },
+      where: { payrollRunLine: { payrollRunId: runs } },
     });
     await prisma.loanAdvanceInstallment.deleteMany({
       where: { loanAdvanceId: id },
     });
     await prisma.loanAdvance.deleteMany({ where: { id } });
-    await prisma.payrollRun.deleteMany({ where: { id } });
+    await prisma.payrollRun.deleteMany({ where: { id: runs } });
     await prisma.empleado.deleteMany({ where: { id } });
   });
 
@@ -86,14 +92,15 @@ integration("Cierre de nómina por HTTP con PostgreSQL", () => {
     const runId = `${prefix}-${label}`;
     const people = amounts.map((_, index) => `${runId}-employee-${index}`);
     await prisma.empleado.createMany({
-      data: people.map((id) => ({
+      data: people.map((id, index) => ({
         id,
         nombres: "Prueba",
         apellidoPaterno: "Nómina",
         apellidoMaterno: "Local",
         nombreCompleto: id,
-        banco: "",
-        numeroCuenta: "",
+        sueldo: Math.max(1, amounts[index]!) * 2,
+        banco: "Banco de prueba",
+        numeroCuenta: "1234",
         puesto: "Prueba",
         metaIndividual: 0,
       })),
@@ -121,12 +128,134 @@ integration("Cierre de nómina por HTTP con PostgreSQL", () => {
     return { runId, people };
   }
 
-  function action(runId: string, name: "pay" | "approve" | "cancel") {
+  function action(
+    runId: string,
+    name: "pay" | "approve" | "cancel" | "recalculate",
+  ) {
     return fetch(`${url}/api/payroll/runs/${runId}/${name}`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}` },
     });
   }
+
+  it("impide sustituir un adelanto por otro del mismo importe al liberar la quincena anterior", async () => {
+    const employeeId = `${prefix}-anticipo`;
+    await prisma.empleado.create({
+      data: {
+        id: employeeId,
+        nombres: "Prueba",
+        apellidoPaterno: "Nómina",
+        apellidoMaterno: "Local",
+        nombreCompleto: employeeId,
+        puesto: "Prueba",
+        sueldo: 200,
+        banco: "Banco de prueba",
+        numeroCuenta: "1234",
+        metaIndividual: 0,
+      },
+    });
+    async function createPeriod(from: string, to: string) {
+      const loan = await prisma.loanAdvance.create({
+        data: {
+          id: `${employeeId}-${from}`,
+          employeeId,
+          kind: "PAYROLL_ADVANCE",
+          requestedAt: new Date(from),
+          createdById: userId,
+          requestedAmount: 100,
+          balance: 100,
+          installmentAmount: 100,
+          installmentCount: 1,
+          installments: {
+            create: {
+              sequence: 1,
+              amount: 100,
+              periodStart: new Date(from),
+              periodEnd: new Date(to),
+            },
+          },
+        },
+        include: { installments: true },
+      });
+      const response = await fetch(`${url}/api/payroll/runs`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          periodStart: from,
+          periodEnd: to,
+          payDate: to,
+          mode: "WITH_VAT",
+        }),
+      });
+      expect(response.status).toBe(201);
+      const body = (await response.json()) as { data: { id: string } };
+      return { run: body.data.id, quota: loan.installments[0]!.id };
+    }
+    const earlier = await createPeriod("2042-10-16", "2042-10-31");
+    expect((await action(earlier.run, "approve")).status).toBe(200);
+    const later = await createPeriod("2042-11-01", "2042-11-15");
+    expect((await action(earlier.run, "cancel")).status).toBe(200);
+
+    const stale = await action(later.run, "approve");
+    expect(stale.status).toBe(400);
+    expect(await stale.json()).toMatchObject({
+      message: expect.stringContaining("Recalcula"),
+    });
+    expect(
+      (await prisma.payrollRun.findUniqueOrThrow({ where: { id: later.run } }))
+        .status,
+    ).toBe("DRAFT");
+    expect(
+      await prisma.loanAdvanceInstallment.count({
+        where: {
+          id: { in: [earlier.quota, later.quota] },
+          status: "SCHEDULED",
+          payrollRunId: null,
+        },
+      }),
+    ).toBe(2);
+
+    const recalculated = await action(later.run, "recalculate");
+    expect(recalculated.status).toBe(200);
+    const detail = await fetch(`${url}/api/payroll/runs/${later.run}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(await detail.json()).toMatchObject({
+      data: {
+        lines: expect.arrayContaining([
+          expect.objectContaining({
+            employeeId,
+            loanInstallmentPlan: [
+              expect.objectContaining({
+                installmentId: earlier.quota,
+                periodStart: "2042-10-16",
+                amount: "100.00",
+              }),
+            ],
+          }),
+        ]),
+      },
+    });
+    expect((await action(later.run, "approve")).status).toBe(200);
+    expect((await action(later.run, "pay")).status).toBe(200);
+    expect(
+      (
+        await prisma.loanAdvanceInstallment.findUniqueOrThrow({
+          where: { id: earlier.quota },
+        })
+      ).status,
+    ).toBe("PAID");
+    expect(
+      (
+        await prisma.loanAdvanceInstallment.findUniqueOrThrow({
+          where: { id: later.quota },
+        })
+      ).status,
+    ).toBe("SCHEDULED");
+  }, 60_000);
 
   it("reserva y paga una sola vez con dos confirmaciones, conservando el abono parcial al centavo", async () => {
     const amounts = Array.from({ length: 59 }, (_, i) =>
@@ -166,6 +295,13 @@ integration("Cierre de nómina por HTTP con PostgreSQL", () => {
         })),
       ],
     });
+    // Este borrador simula una nómina guardada antes de registrar el detalle de cuotas.
+    const legacy = await action(runId, "approve");
+    expect(legacy.status).toBe(400);
+    expect(await legacy.json()).toMatchObject({
+      message: expect.stringContaining("Recalcula"),
+    });
+    expect((await action(runId, "recalculate")).status).toBe(200);
     const approvals = await Promise.all([
       action(runId, "approve"),
       action(runId, "approve"),
@@ -256,6 +392,7 @@ integration("Cierre de nómina por HTTP con PostgreSQL", () => {
         },
       },
     });
+    expect((await action(runId, "recalculate")).status).toBe(200);
     expect((await action(runId, "approve")).status).toBe(200);
     // El siguiente número excede el entero de PostgreSQL después de escribir el abono.
     expect((await action(runId, "pay")).ok).toBe(false);
@@ -292,6 +429,174 @@ integration("Cierre de nómina por HTTP con PostgreSQL", () => {
     expect(loan.paidAmount.toFixed(2)).toBe("25.00");
     expect(loan.balance.toFixed(2)).toBe("175.00");
   }, 60_000);
+
+  it("paga una aprobación anterior a la migración con la cuota que ya tenía reservada", async () => {
+    const { runId, people } = await draft("aprobada-anterior", [80]);
+    await prisma.payrollRun.update({
+      where: { id: runId },
+      data: { status: "APPROVED", approvedById: userId },
+    });
+    const loanId = `${runId}-loan`;
+    await prisma.loanAdvance.create({
+      data: {
+        id: loanId,
+        employeeId: people[0]!,
+        kind: "PAYROLL_ADVANCE",
+        createdById: userId,
+        requestedAt: start,
+        requestedAmount: 80,
+        installmentAmount: 80,
+        balance: 80,
+        installmentCount: 1,
+        installments: {
+          create: {
+            sequence: 1,
+            periodStart: start,
+            periodEnd: end,
+            amount: 80,
+            status: "RESERVED",
+            payrollRunId: runId,
+          },
+        },
+      },
+    });
+    expect((await action(runId, "pay")).status).toBe(200);
+    const loan = await prisma.loanAdvance.findUniqueOrThrow({
+      where: { id: loanId },
+    });
+    expect(loan.status).toBe("PAID");
+    expect(loan.balance.toFixed(2)).toBe("0.00");
+  });
+
+  it("entrega solo el total a una cuenta con acceso a Resumen y sin acceso a Préstamos", async () => {
+    const { runId, people } = await draft("solo-resumen", [25]);
+    await prisma.payrollRunLine.updateMany({
+      where: { payrollRunId: runId },
+      data: {
+        loanInstallmentPlan: [
+          { installmentId: "visibilidad-de-prueba", amount: "25.00" },
+        ],
+      },
+    });
+    const position = await prisma.position.create({
+      data: {
+        nombre: `${prefix}-puesto`,
+        payrollScreenPermissions: {
+          create: { screenKey: "payroll/resumen", allowed: true },
+        },
+      },
+    });
+    const email = `${prefix}-lector@local.test`;
+    const password = "Lectura-local-123";
+    try {
+      await prisma.empleado.update({
+        where: { id: people[0]! },
+        data: { positionId: position.id },
+      });
+      await prisma.usuario.create({
+        data: {
+          nombre: "Lector",
+          email,
+          rol: "CAPTURISTA",
+          empleadoId: people[0]!,
+          passwordHash: await bcrypt.hash(password, 4),
+        },
+      });
+      const login = await fetch(`${url}/api/auth/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+      const session = (await login.json()) as { data: { token: string } };
+      const response = await fetch(`${url}/api/payroll/runs/${runId}`, {
+        headers: { authorization: `Bearer ${session.data.token}` },
+      });
+      expect(response.status).toBe(200);
+      const summary = (await response.json()) as {
+        data: { lines: Record<string, unknown>[] };
+      };
+      expect(summary.data.lines[0]?.loanPayment).toBe("25");
+      expect(summary.data.lines[0]).not.toHaveProperty("loanInstallmentPlan");
+    } finally {
+      await prisma.usuario.deleteMany({ where: { email } });
+      await prisma.empleado.update({
+        where: { id: people[0]! },
+        data: { positionId: null },
+      });
+      await prisma.position.delete({ where: { id: position.id } });
+    }
+  });
+
+  it("serializa la edición de un adelanto con la aprobación que reserva su cuota", async () => {
+    const { runId, people } = await draft("edicion-concurrente", [80]);
+    const loan = await prisma.loanAdvance.create({
+      data: {
+        id: `${runId}-loan`,
+        employeeId: people[0]!,
+        kind: "PAYROLL_ADVANCE",
+        createdById: userId,
+        requestedAt: start,
+        requestedAmount: 80,
+        installmentAmount: 80,
+        balance: 80,
+        installmentCount: 1,
+        installments: {
+          create: {
+            sequence: 1,
+            periodStart: start,
+            periodEnd: end,
+            amount: 80,
+          },
+        },
+      },
+      include: { installments: true },
+    });
+    expect((await action(runId, "recalculate")).status).toBe(200);
+    const endpoint = `${url}/api/payroll/loans/${loan.id}`;
+    const headers = {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    };
+    const [approval, edit] = await Promise.all([
+      action(runId, "approve"),
+      fetch(endpoint, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          employeeId: people[0],
+          kind: "PAYROLL_ADVANCE",
+          requestedAt: "2040-11-16",
+          requestedAmount: 80,
+          installmentCount: 1,
+          firstPeriodStart: "2040-11-16",
+        }),
+      }),
+    ]);
+    expect([approval.status, edit.status].sort()).toEqual([200, 400]);
+    const [item] = await prisma.loanAdvanceInstallment.findMany({
+      where: { loanAdvanceId: loan.id },
+    });
+    if (approval.ok) {
+      expect(item?.id).toBe(loan.installments[0]!.id);
+    } else {
+      expect(item?.id).not.toBe(loan.installments[0]!.id);
+      expect(item?.status).toBe("SCHEDULED");
+      expect((await action(runId, "recalculate")).status).toBe(200);
+      expect((await action(runId, "approve")).status).toBe(200);
+    }
+    expect((await fetch(endpoint, { method: "DELETE", headers })).status).toBe(
+      400,
+    );
+    expect(
+      await prisma.loanAdvanceInstallment.count({
+        where: {
+          loanAdvanceId: loan.id,
+          payrollRunId: runId,
+          status: "RESERVED",
+        },
+      }),
+    ).toBe(1);
+  });
 
   it("rechaza un borrador cuyo descuento cambió y conserva las cuotas disponibles", async () => {
     const { runId, people } = await draft("desactualizado", [25]);

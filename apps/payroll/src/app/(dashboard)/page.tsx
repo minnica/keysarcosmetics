@@ -61,6 +61,11 @@ import type {
 
 type SummaryView = "FORTNIGHT" | "MONTHLY";
 
+const installmentCurrency = new Intl.NumberFormat("es-MX", {
+  style: "currency",
+  currency: "MXN",
+});
+
 type PayrollPeriodOption = {
   value: string;
   from: string;
@@ -479,11 +484,38 @@ export default function DashboardPage() {
       accessorKey: "loanPayment",
       header: "PRÉSTAMO / ADELANTO",
       meta: { align: "right" },
-      cell: ({ row }) => (
-        <div className="text-right">
-          {formatCurrency(row.original.loanPayment)}
-        </div>
-      ),
+      cell: ({ row }) => {
+        const line = row.original;
+        const plan = line.loanInstallmentPlan;
+        if (!plan?.length)
+          return (
+            <div className="text-right">{formatCurrency(line.loanPayment)}</div>
+          );
+        return (
+          <details className="text-right">
+            <summary
+              className="cursor-pointer whitespace-nowrap"
+              aria-label={`Ver cuotas de ${line.employeeName}, ${installmentCurrency.format(line.loanPayment)}`}
+            >
+              {installmentCurrency.format(line.loanPayment)}
+            </summary>
+            <ul className="mt-2 space-y-2 text-left text-xs">
+              {plan.map((item) => (
+                <li key={item.installmentId}>
+                  <div className="whitespace-nowrap">
+                    {item.kind === "PAYROLL_ADVANCE" ? "Adelanto" : "Préstamo"}{" "}
+                    del {formatDate(item.requestedAt)}
+                  </div>
+                  <div>
+                    Quincena del {formatDate(item.periodStart)} ·{" "}
+                    {installmentCurrency.format(item.amount)}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </details>
+        );
+      },
     },
     {
       accessorKey: "payrollAdjustmentPositive",
