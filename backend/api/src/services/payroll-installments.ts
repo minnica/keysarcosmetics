@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { Prisma } from "@prisma/client";
 import { nextPayrollPeriod } from "./payroll-calculation";
 
@@ -11,20 +12,29 @@ const installmentSelect = {
   id: true,
   loanAdvanceId: true,
   amount: true,
-  loanAdvance: { select: { employeeId: true } },
+  periodStart: true,
+  sequence: true,
+  loanAdvance: { select: { employeeId: true, kind: true, requestedAt: true } },
 } satisfies Prisma.LoanAdvanceInstallmentSelect;
-
-const installmentOrder = [
-  { periodStart: "asc" },
-  { sequence: "asc" },
-  { id: "asc" },
-] satisfies Prisma.LoanAdvanceInstallmentOrderByWithRelationInput[];
 
 type Installment = Prisma.LoanAdvanceInstallmentGetPayload<{
   select: typeof installmentSelect;
 }>;
 
-function allocateInstallments(
+type PlannedInstallment = {
+  installmentId: string;
+  loanId: string;
+  kind: Installment["loanAdvance"]["kind"];
+  requestedAt: string;
+  periodStart: string;
+  sequence: number;
+  amount: string;
+  deferred: string;
+};
+
+type SnapshotLine = DeductionLine & { loanInstallmentPlan: Prisma.JsonValue };
+
+export function allocateInstallments(
   lines: DeductionLine[],
   installments: Installment[],
 ) {
@@ -32,19 +42,42 @@ function allocateInstallments(
     lines.map((line) => [line.employeeId, line.loanPayment]),
   );
   const payments = [];
+  const plans = new Map<string, PlannedInstallment[]>();
 
-  for (const installment of installments) {
+  // Cálculo, aprobación y pago usan el mismo orden, incluso para cuotas de igual importe.
+  const ordered = [...installments].sort(
+    (a, b) =>
+      a.periodStart.getTime() - b.periodStart.getTime() ||
+      a.sequence - b.sequence ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
+  for (const installment of ordered) {
     const employeeId = installment.loanAdvance.employeeId;
     const available = remaining.get(employeeId);
     if (!available?.greaterThan(0)) continue;
 
     const amount = Prisma.Decimal.min(installment.amount, available);
+    const deferred = installment.amount.minus(amount);
     payments.push({
       id: installment.id,
       loanId: installment.loanAdvanceId,
       amount,
-      deferred: installment.amount.minus(amount),
+      deferred,
     });
+    const plan = plans.get(employeeId) ?? [];
+    plan.push({
+      installmentId: installment.id,
+      loanId: installment.loanAdvanceId,
+      kind: installment.loanAdvance.kind,
+      requestedAt: installment.loanAdvance.requestedAt
+        .toISOString()
+        .slice(0, 10),
+      periodStart: installment.periodStart.toISOString().slice(0, 10),
+      sequence: installment.sequence,
+      amount: amount.toFixed(2),
+      deferred: deferred.toFixed(2),
+    });
+    plans.set(employeeId, plan);
     remaining.set(employeeId, available.minus(amount));
   }
 
@@ -55,15 +88,21 @@ function allocateInstallments(
     throw new Error(
       `Las cuotas disponibles no cubren el descuento de ${missing.employeeName}. Revisa la corrida y los préstamos.`,
     );
-  return payments;
+  return { payments, plans };
 }
 
 export async function reservePayrollInstallments(
   tx: Prisma.TransactionClient,
   runId: string,
   periodEnd: Date,
-  lines: (DeductionLine & { totalPayment: Prisma.Decimal })[],
+  lines: (SnapshotLine & { totalPayment: Prisma.Decimal })[],
 ) {
+  // La edición y cancelación de solicitudes toman el mismo bloqueo antes de modificar cuotas.
+  await tx.$queryRaw`
+    SELECT id FROM "LoanAdvance" WHERE status = 'PENDING'
+      AND "employeeId" IN (${Prisma.join(lines.map((line) => line.employeeId))})
+    ORDER BY id FOR UPDATE
+  `;
   const installments = await tx.loanAdvanceInstallment.findMany({
     where: {
       status: "SCHEDULED",
@@ -75,7 +114,6 @@ export async function reservePayrollInstallments(
       },
     },
     select: installmentSelect,
-    orderBy: installmentOrder,
   });
 
   const due = new Map<string, Prisma.Decimal>();
@@ -98,7 +136,20 @@ export async function reservePayrollInstallments(
       );
   }
 
-  const payments = allocateInstallments(lines, installments);
+  const { payments, plans } = allocateInstallments(lines, installments);
+  for (const line of lines) {
+    const expected = line.loanInstallmentPlan;
+    if (expected === null) {
+      if (line.loanPayment.isZero()) continue;
+      throw new Error(
+        `Este borrador no tiene el detalle de las cuotas de ${line.employeeName}. Recalcula la corrida antes de aprobarla.`,
+      );
+    }
+    if (!isDeepStrictEqual(expected, plans.get(line.employeeId) ?? []))
+      throw new Error(
+        `Cambiaron las cuotas de ${line.employeeName}. Recalcula la corrida y revisa en Préstamo / Adelanto qué solicitudes se van a descontar.`,
+      );
+  }
   if (!payments.length) return;
   const reserved = await tx.loanAdvanceInstallment.updateMany({
     where: {
@@ -119,14 +170,26 @@ export async function settlePayrollInstallments(
   runId: string,
   periodStart: Date,
   paidAt: Date,
-  lines: DeductionLine[],
+  lines: SnapshotLine[],
 ) {
   const reserved = await tx.loanAdvanceInstallment.findMany({
     where: { payrollRunId: runId, status: "RESERVED" },
     select: installmentSelect,
-    orderBy: installmentOrder,
   });
-  const payments = allocateInstallments(lines, reserved);
+  const { payments, plans } = allocateInstallments(lines, reserved);
+  for (const line of lines) {
+    // Una aprobación anterior a la migración ya dejó sus cuotas reservadas.
+    if (
+      line.loanInstallmentPlan !== null &&
+      !isDeepStrictEqual(
+        line.loanInstallmentPlan,
+        plans.get(line.employeeId) ?? [],
+      )
+    )
+      throw new Error(
+        `Las cuotas reservadas de ${line.employeeName} difieren de las aprobadas. Revisa la corrida antes de pagar.`,
+      );
+  }
   if (payments.length !== reserved.length)
     throw new Error(
       "Hay cuotas reservadas que no corresponden con los descuentos aprobados.",
