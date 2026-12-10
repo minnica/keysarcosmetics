@@ -1107,14 +1107,14 @@ Reglas para futuras sesiones:
 
 ### Dominios por aplicación
 
-Estado verificado el 21 de noviembre de 2026 en los proyectos de Vercel de `minnica/keysarcosmetics`. En las filas pendientes, los dominios son los nombres acordados para la migración. Esas aplicaciones siguen usando su dirección `<proyecto>.vercel.app`.
+El inventario del 21 de noviembre de 2026 recoge los nombres acordados por ambiente. La asignación de Agenda a la rama de pruebas se verificó el 9 de diciembre de 2026.
 
 | Sistema | Proyecto de Vercel | Estado | Producción (`master`) | Pruebas (`develop`) |
 |---|---|---|---|---|
 | Sitio público | `keysarcosmetics-landing` | Migrado | `keysarcosmetics.com` | `pruebas.keysarcosmetics.com` |
 | Sobres | `keysarcosmetics-envelope` | Migrado | `sobres.keysarcosmetics.com` | `pruebas-sobres.keysarcosmetics.com` |
 | Nómina | `keysarcosmetics-payroll` | Migrado | `nomina.keysarcosmetics.com` | `pruebas-nomina.keysarcosmetics.com` |
-| Agenda de citas | `keysarcosmetics-scheduler` | Pendiente | `agenda.keysarcosmetics.com` | `pruebas-agenda.keysarcosmetics.com` |
+| Agenda de citas | `keysarcosmetics-scheduler` | Asignado en Vercel para pruebas | `agenda.keysarcosmetics.com` (pendiente) | `pruebas-agenda.keysarcosmetics.com` |
 | Recursos Humanos | `keysarcosmetics-hr` | Pendiente | `rh.keysarcosmetics.com` | `pruebas-rh.keysarcosmetics.com` |
 | Finanzas | `keysarcosmetics-finance` | Pendiente | `finanzas.keysarcosmetics.com` | `pruebas-finanzas.keysarcosmetics.com` |
 
@@ -1131,6 +1131,12 @@ En Fly.io, `CORS_ORIGINS` de `cosmetics-api` incluye el origen de `sobres` y el 
 El proyecto `keysarcosmetics-payroll` publica `master` en `nomina.keysarcosmetics.com` y `develop` en `pruebas-nomina.keysarcosmetics.com`. Vercel exige autenticación en todos los despliegues. Después, el personal inicia sesión en Nómina con una cuenta autorizada para ese entorno.
 
 Tras la autenticación de Vercel, `keysarcosmetics-payroll.vercel.app` redirige de forma permanente (HTTP 308) a `nomina.keysarcosmetics.com` y conserva la ruta y los parámetros de consulta.
+
+### Dominio de pruebas de Agenda
+
+Vercel asigna `pruebas-agenda.keysarcosmetics.com` a la rama `develop` del proyecto `keysarcosmetics-scheduler`. En la zona de `keysarcosmetics.com` en Namecheap, el CNAME de `pruebas-agenda` debe apuntar a `f32f34920604456e.vercel-dns-017.com`. El alias `keysarcosmetics-scheduler-git-develop-minnicas-projects.vercel.app` sirve el mismo despliegue.
+
+La API `cosmetics-api-dev` permite ambos orígenes y usa el dominio de pruebas en `SCHEDULER_PUBLIC_URL` para generar enlaces. Al publicar el CNAME, comprobar HTTPS en `/login` y `/portal` y el SHA de `meta[name="keysar-release"]`. Después, configurar `SCHEDULER_BASE_URL` del environment `development` de GitHub Actions con el dominio comprobado.
 
 ### Producción
 
@@ -1170,8 +1176,8 @@ NEXT_PUBLIC_API_URL=https://cosmetics-api-dev.fly.dev
 # Vercel Preview de apps/payroll, limitada a la rama develop
 NEXT_PUBLIC_API_URL=https://cosmetics-api-dev.fly.dev
 
-# Fly.io, orígenes activos de cosmetics-api-dev al migrar Nómina
-CORS_ORIGINS=http://localhost:3001,http://localhost:3002,http://localhost:3004,https://keysarcosmetics-envelope-git-develop-minnicas-projects.vercel.app,https://keysarcosmetics-payroll-git-develop-minnicas-projects.vercel.app,https://keysarcosmetics-scheduler-git-develop-minnicas-projects.vercel.app,https://pruebas-sobres.keysarcosmetics.com,https://pruebas-nomina.keysarcosmetics.com
+# Fly.io, orígenes de cosmetics-api-dev al asignar Agenda a develop
+CORS_ORIGINS=http://localhost:3001,http://localhost:3002,http://localhost:3004,https://keysarcosmetics-envelope-git-develop-minnicas-projects.vercel.app,https://keysarcosmetics-payroll-git-develop-minnicas-projects.vercel.app,https://keysarcosmetics-scheduler-git-develop-minnicas-projects.vercel.app,https://pruebas-sobres.keysarcosmetics.com,https://pruebas-nomina.keysarcosmetics.com,https://pruebas-agenda.keysarcosmetics.com
 ```
 
 La migración en Supabase dev, el backend `cosmetics-api-dev`, el login `SUPER_ADMIN` y el flujo de formularios de Payroll fueron probados correctamente. Los alias estables `git-develop` siguen disponibles para validación manual. Los dominios únicos de cada despliegue quedan fuera de la lista de CORS.
@@ -1807,7 +1813,7 @@ npx ts-node --project tsconfig.json prisma/seed-catalogs.ts
 
 ## Pendientes conocidos
 
-Para Agenda, Recursos Humanos y Finanzas queda asignar en Vercel los [dominios acordados](#dominios-por-aplicación) y comprobar sus registros DNS en Namecheap. Cada aplicación debe tener acceso interno y su variable de GitHub Actions (`SCHEDULER_BASE_URL`, `HR_BASE_URL` o `FINANCE_BASE_URL`) en ambos entornos.
+Quedan pendientes el dominio de producción de Agenda y los dominios de pruebas y producción de Recursos Humanos y Finanzas. Para cada uno, asignar el nombre acordado en Vercel, comprobar el DNS en Namecheap y actualizar la variable de GitHub Actions del entorno. Cada aplicación debe tener acceso interno. [Inventario de dominios](#dominios-por-aplicación)
 
 Si la aplicación consume la API de Fly.io, añadir el origen HTTPS a `CORS_ORIGINS` del entorno correspondiente. Tras verificar los nuevos dominios, redirigir el alias anterior de producción con HTTP 308 conservando la ruta y los parámetros.
 
