@@ -144,7 +144,7 @@ export function endpoint(
   router: Router,
   method: "get" | "post" | "put" | "delete",
   path: string,
-  screen: SchedulerScreenKey,
+  screen: SchedulerScreenKey | readonly SchedulerScreenKey[],
   capability: SchedulerCapability,
   handler: (context: Operation) => Promise<unknown>,
 ) {

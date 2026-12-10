@@ -602,6 +602,91 @@ integrationDescribe("Scheduler appointment concurrency with PostgreSQL", () => {
     ).toBe("WAITING");
   });
 
+  it("allows a client-only operator to authorize recovery within their branch", async () => {
+    const email = "recovery-" + suffix + "@keysar.test",
+      pin = String(randomInt(100000, 1000000));
+    const role = await prisma.position.create({
+      data: {
+        nombre: "Recuperación " + suffix,
+        schedulerScreenPermissions: {
+          create: {
+            screenKey: "scheduler/clients",
+            canRead: true,
+            canWrite: true,
+          },
+        },
+      },
+    });
+    const operator = await prisma.usuario.create({
+      data: {
+        nombre: "Recuperación agenda",
+        email,
+        passwordHash: await bcrypt.hash(password, 4),
+        rol: "CAPTURISTA",
+        sucursalId: branchId,
+        agendaAccess: {
+          create: {
+            positionId: role.id,
+            firstName: "Prueba",
+            lastName: "Recuperación",
+            email,
+            branchIds: [branchId],
+          },
+        },
+        schedulerSecondaryCredential: {
+          create: { secretHash: await bcrypt.hash(pin, 4) },
+        },
+      },
+    });
+    await prisma.schedulerOperationAgent.create({
+      data: {
+        source: "SCHEDULER",
+        externalId: operator.id,
+        name: "Prueba Recuperación",
+        role: role.nombre,
+        allowedPurposes: ["CUSTOMER_RECOVERY_STATUS_CHANGE"],
+      },
+    });
+    const login = await request<{ token: string }>(
+      "/api/scheduler/access/login",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      },
+    );
+    expect(login.response.status).toBe(200);
+    const headers = {
+      authorization: "Bearer " + login.body.data.token,
+      "content-type": "application/json",
+    };
+    expect(
+      (
+        await request("/api/scheduler/workspace/authorization-agents", {
+          headers,
+        })
+      ).response.status,
+    ).toBe(200);
+    const authorize = (purpose: string) =>
+      request<DesignOperationGrant>(
+        "/api/scheduler/workspace/operation-authorizations",
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            code: pin,
+            branchId,
+            purpose,
+            targetType: "CUSTOMER_RECOVERY",
+            targetId: customerId,
+          }),
+        },
+      );
+    const grant = await authorize("CUSTOMER_RECOVERY_STATUS_CHANGE");
+    expect(grant.response.status, grant.body.message).toBe(200);
+    expect((await authorize("APPOINTMENT_CREATE")).response.status).toBe(403);
+  });
+
   it("delivers a one-use portal challenge to the verified address and isolates the resulting session", async () => {
     const address = "client-" + suffix + "@keysar.test";
     await prisma.schedulerCustomerEmail.create({

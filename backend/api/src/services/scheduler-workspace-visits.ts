@@ -762,14 +762,20 @@ export async function appointmentContexts(
           .employee.nombreCompleto ??
         primary?.professionalNameSnapshot ??
         null;
-      const contact =
-        access.canManageAccess ||
-        hasSchedulerCapability(access, "scheduler/clients", "ADMIN");
+      const contact = hasSchedulerCapability(
+        access,
+        "scheduler/clients",
+        "EXCEPTION",
+      );
       return {
         visitorId: person.id,
         customerId: person.customerId,
         name: person.name,
-        phone: contact ? (client?.phone ?? null) : null,
+        phone: contact
+          ? (client?.phone ?? null)
+          : client?.phone
+            ? "__SCHEDULER_PHONE_RESTRICTED__"
+            : null,
         email: contact ? (client?.email ?? null) : null,
         specialistProfileId: person.specialistProfileId || null,
         specialistName: specialist,

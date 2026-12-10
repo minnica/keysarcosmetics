@@ -373,7 +373,7 @@ export async function resolveSchedulerAccessForRequest(
 }
 
 export function requireSchedulerCapability(
-  screenKey: SchedulerScreenKey,
+  screenKey: SchedulerScreenKey | readonly SchedulerScreenKey[],
   capability: SchedulerCapability,
 ) {
   return async (
@@ -388,7 +388,12 @@ export function requireSchedulerCapability(
         .json({ success: false, message: "No autenticado", data: null });
       return;
     }
-    if (!hasSchedulerCapability(access, screenKey, capability)) {
+    const screens = typeof screenKey === "string" ? [screenKey] : screenKey;
+    if (
+      !screens.some((screen) =>
+        hasSchedulerCapability(access, screen, capability),
+      )
+    ) {
       res.status(403).json({
         success: false,
         message: "No tienes la capacidad requerida en Scheduler",

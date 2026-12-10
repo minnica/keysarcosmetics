@@ -12,6 +12,7 @@ import {
   type DesignMovementRecord,
 } from "@cosmetics/types";
 import {
+  hasSchedulerCapability,
   schedulerAuthorizationTokenHash,
   verifySchedulerSecondarySecret,
   type ResolvedSchedulerAccess,
@@ -87,6 +88,13 @@ const grantInput = z
   })
   .strict();
 const primaryScreen = "scheduler/agenda";
+const operationScreens = [primaryScreen, "scheduler/clients"] as const;
+function operationScreen(purpose: DesignOperationPurpose) {
+  return purpose === "CUSTOMER_UPDATE" ||
+    purpose === "CUSTOMER_RECOVERY_STATUS_CHANGE"
+    ? ("scheduler/clients" as const)
+    : primaryScreen;
+}
 function fingerprint(pin: string) {
   const secret = process.env["JWT_SECRET"];
   insist(secret, 503, "No se ha configurado la autenticación de Agenda.");
@@ -373,6 +381,11 @@ async function issue(
   input: z.infer<typeof grantInput>,
 ): Promise<DesignOperationGrant> {
   const { access, tx } = context;
+  insist(
+    hasSchedulerCapability(access, operationScreen(input.purpose), "WRITE"),
+    403,
+    "El movimiento requiere permiso de escritura en su módulo.",
+  );
   if (input.branchId) branchIds(access, [input.branchId]);
   if (
     input.purpose === "PURCHASE_CAPTURE" ||
@@ -446,7 +459,7 @@ async function issue(
     data: {
       tokenHash: schedulerAuthorizationTokenHash(token),
       actorUserId: access.userId,
-      screenKey: primaryScreen,
+      screenKey: operationScreen(input.purpose),
       purpose: input.purpose,
       branchId: input.branchId,
       expiresAt,
@@ -494,7 +507,8 @@ export async function authorizeMutation(
     grant &&
       grant.actorUserId === access.userId &&
       grant.purpose === purpose &&
-      grant.screenKey === primaryScreen &&
+      grant.screenKey === operationScreen(purpose) &&
+      hasSchedulerCapability(access, operationScreen(purpose), "WRITE") &&
       !grant.revokedAt &&
       !grant.usedAt &&
       grant.expiresAt > new Date() &&
@@ -605,7 +619,11 @@ export function mountWorkspaceAccess(router: Router) {
     router,
     "get",
     "/authorization-agents",
-    primaryScreen,
+    [
+      ...operationScreens,
+      "scheduler/settings/authorizations",
+      "scheduler/administration/commissions",
+    ],
     "READ",
     ({ tx, access }) => visibleAgents(tx, access),
   );
@@ -778,7 +796,7 @@ export function mountWorkspaceAccess(router: Router) {
     router,
     "post",
     "/operation-authorizations",
-    primaryScreen,
+    operationScreens,
     "WRITE",
     (context) => issue(context, grantInput.parse(context.req.body)),
   );
@@ -786,7 +804,7 @@ export function mountWorkspaceAccess(router: Router) {
     router,
     "post",
     "/operation-authorizations/commit",
-    primaryScreen,
+    operationScreens,
     "WRITE",
     async ({ tx, req, access }) => {
       const input = z
