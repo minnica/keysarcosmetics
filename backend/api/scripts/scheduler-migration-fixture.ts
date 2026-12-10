@@ -54,17 +54,12 @@ async function seed(): Promise<void> {
       normalizedName: FIXTURE_PREFIX,
     },
   });
-  await prisma.schedulerBranchProfile.upsert({
-    where: { id: ids.branchProfile },
-    update: {},
-    create: {
-      id: ids.branchProfile,
-      branchId: ids.branch,
-      commerceId: ids.commerce,
-      bookingEnabled: true,
-      timezone: "America/Mexico_City",
-    },
-  });
+  // El seed se ejecuta sobre la migración 39. Sus columnas son las del contrato histórico.
+  await prisma.$executeRaw`
+    INSERT INTO "SchedulerBranchProfile" ("id", "branchId", "commerceId", "bookingEnabled", "timezone", "actualizadoEn")
+    VALUES (${ids.branchProfile}, ${ids.branch}, ${ids.commerce}, true, 'America/Mexico_City', CURRENT_TIMESTAMP)
+    ON CONFLICT ("id") DO NOTHING
+  `;
   await prisma.empleado.upsert({
     where: { id: ids.employee },
     update: {},
@@ -111,15 +106,11 @@ async function seed(): Promise<void> {
       published: true,
     },
   });
-  await prisma.schedulerServiceProfile.upsert({
-    where: { id: ids.service },
-    update: {},
-    create: {
-      id: ids.service,
-      catalogItemId: ids.serviceItem,
-      durationMinutes: 60,
-    },
-  });
+  await prisma.$executeRaw`
+    INSERT INTO "SchedulerServiceProfile" ("id", "catalogItemId", "durationMinutes", "actualizadoEn")
+    VALUES (${ids.service}, ${ids.serviceItem}, 60, CURRENT_TIMESTAMP)
+    ON CONFLICT ("id") DO NOTHING
+  `;
   await prisma.schedulerServiceBranchAssignment.upsert({
     where: {
       serviceProfileId_branchProfileId: {
@@ -189,6 +180,23 @@ async function verify(): Promise<void> {
       prisma.schedulerResource.count({ where: { id: ids.resource } }),
       prisma.customer.count({ where: { id: ids.customer } }),
     ]);
+  const upgradedBranch = await prisma.schedulerBranchProfile.findUniqueOrThrow({
+    where: { id: ids.branchProfile },
+    select: { standalone: true, bookingEnabled: true, timezone: true },
+  });
+  const upgradedService =
+    await prisma.schedulerServiceProfile.findUniqueOrThrow({
+      where: { id: ids.service },
+      select: { durationMinutes: true, schedulerPrice: true },
+    });
+  if (
+    upgradedBranch.standalone ||
+    !upgradedBranch.bookingEnabled ||
+    upgradedBranch.timezone !== "America/Mexico_City" ||
+    upgradedService.durationMinutes !== 60 ||
+    upgradedService.schedulerPrice !== null
+  )
+    throw new Error("El upgrade cambió el catálogo histórico de Agenda.");
   const relations = await prisma.schedulerProfessionalServiceAssignment.count({
     where: {
       professionalProfileId: ids.professional,
