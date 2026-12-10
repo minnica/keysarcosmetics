@@ -3,14 +3,11 @@
 import { useState, type FormEvent } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
 import { Button, Input, Label } from "@cosmetics/ui";
 import { CheckCircle2, LockKeyhole } from "lucide-react";
 import { schedulerApi, schedulerApiErrorMessage } from "@/lib/api";
 
 export default function PasswordResetPage() {
-  const searchParams = useSearchParams();
-  const token = searchParams.get("token") ?? "";
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [loading, setLoading] = useState(false);
@@ -19,6 +16,7 @@ export default function PasswordResetPage() {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const token = (new URLSearchParams(window.location.hash.slice(1)).get("token") ?? new URL(window.location.href).searchParams.get("token")) ?? "";
     setError(null);
     if (!token) {
       setError("El enlace no contiene un token válido.");

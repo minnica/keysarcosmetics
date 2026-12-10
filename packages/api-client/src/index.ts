@@ -130,6 +130,7 @@ import type {
   SchedulerCustomerVisitHistoryDto,
   SchedulerCustomerWriteDto,
   SchedulerAppointmentCreateDto,
+  SchedulerAppointmentCancelDto,
   SchedulerAppointmentDto,
   SchedulerAppointmentListRequest,
   SchedulerAppointmentMoveDto,
@@ -219,12 +220,14 @@ export function createApiClient(baseURL: string): AxiosInstance {
 }
 
 export interface SchedulerApiClientOptions {
+  staffLoginPath?: string;
   getAccessToken?: () => string | null;
   setAccessToken?: (token: string | null) => void;
 }
 
 export interface SchedulerApiClient {
   login(email: string, password: string): Promise<SchedulerBootstrapDto>;
+  completeStaffVerification(token:string):Promise<void>;
   bootstrap(): Promise<SchedulerBootstrapDto>;
   updateSecondarySecret(
     input: SchedulerSecondarySecretRequestDto,
@@ -349,6 +352,7 @@ export interface SchedulerApiClient {
     id: string,
     input: SchedulerCustomerFieldDefinitionWriteDto,
   ): Promise<SchedulerCustomerFieldDefinitionDto>;
+  importCustomers(input:{branchId:string;mode:"CHECK"|"COMMIT";rows:Array<{rowNumber:number;input:Omit<SchedulerCustomerWriteDto,"branchId">}>}):Promise<{imported:number;issues:Array<{rowNumber:number;severity:"ERROR";message:string}>}>;
   createCustomer(
     input: SchedulerCustomerWriteDto,
   ): Promise<SchedulerCustomerSummaryDto>;
@@ -414,7 +418,7 @@ export interface SchedulerApiClient {
   ): Promise<SchedulerScheduleBlockDto>;
   cancelScheduleBlock(
     id: string,
-    input: { expectedVersion: number; reason: string },
+    input: SchedulerAppointmentCancelDto,
   ): Promise<SchedulerScheduleBlockDto>;
   administrationCatalog(): Promise<SchedulerAdministrationCatalogDto>;
   createPackageProfile(
@@ -599,7 +603,9 @@ export interface SchedulerApiClient {
     customerId: string,
     recordId: string | null,
     input: SchedulerAestheticVisitRecordWriteDto,
+    photos?: File[],
   ): Promise<SchedulerAestheticVisitRecordDto>;
+  auditAestheticExport(customerId:string,recordId:string):Promise<{id:string}>;
   signAestheticVisitRecord(
     customerId: string,
     recordId: string,
@@ -638,17 +644,17 @@ export interface SchedulerApiClient {
   logout(): void;
 }
 
+export function getSchedulerAccessToken() {
+  return typeof window === "undefined" ? null : window.localStorage.getItem("auth_token");
+}
+
 export function createSchedulerApiClient(
   baseURL: string,
   options: SchedulerApiClientOptions = {},
 ): SchedulerApiClient {
   const storageKey = "auth_token";
   const getAccessToken =
-    options.getAccessToken ??
-    (() =>
-      typeof window === "undefined"
-        ? null
-        : window.localStorage.getItem(storageKey));
+    options.getAccessToken ?? getSchedulerAccessToken;
   const setAccessToken =
     options.setAccessToken ??
     ((token: string | null) => {
@@ -663,13 +669,13 @@ export function createSchedulerApiClient(
   });
   client.interceptors.request.use((config) => {
     const token = getAccessToken();
-    if (token) config.headers["Authorization"] = `Bearer ${token}`;
+    if (token && !config.url?.includes("/customer-portal/")) config.headers["Authorization"] = `Bearer ${token}`;
     return config;
   });
   client.interceptors.response.use(
     (response) => response,
     (error: AxiosError<ApiResponse<unknown>>) => {
-      if (error.response?.status === 401) setAccessToken(null);
+      if (error.response?.status === 401 && !error.config?.url?.includes("/customer-portal/")) setAccessToken(null);
       return Promise.reject(error);
     },
   );
@@ -678,10 +684,14 @@ export function createSchedulerApiClient(
   ): Promise<T> => (await request).data.data;
 
   return {
+    async completeStaffVerification(ticket) {
+      const login=await data<{token:string}>(client.post("/api/scheduler/access/login/verify",{token:ticket}));setAccessToken(login.token);
+    },
     async login(email, password) {
-      const login = await data<{ token: string }>(
-        client.post("/api/auth/login", { email, password }),
+      const login = await data<{ token?: string; verificationRequired?: boolean }>(
+        client.post(options.staffLoginPath??"/api/auth/login", { email, password }),
       );
+      if(!login.token)throw new Error(login.verificationRequired?"Revisa tu correo para completar el acceso.":"No se pudo iniciar sesión.");
       setAccessToken(login.token);
       try {
         return await data<SchedulerBootstrapDto>(
@@ -841,6 +851,7 @@ export function createSchedulerApiClient(
       data<SchedulerCustomerFieldDefinitionDto>(
         client.put(`/api/scheduler/clients/field-definitions/${id}`, input),
       ),
+    importCustomers:(input)=> data<{imported:number;issues:Array<{rowNumber:number;severity:"ERROR";message:string}>}>(client.post("/api/scheduler/clients/import",input)),
     createCustomer: (input) =>
       data<SchedulerCustomerSummaryDto>(
         client.post("/api/scheduler/clients", input),
@@ -1160,18 +1171,19 @@ export function createSchedulerApiClient(
           },
         }),
       ),
-    saveAestheticVisitRecord: (customerId, recordId, input) =>
-      data<SchedulerAestheticVisitRecordDto>(
-        recordId
-          ? client.put(
-              `/api/scheduler/aesthetic-records/${customerId}/${recordId}`,
-              input,
-            )
-          : client.post(
-              `/api/scheduler/aesthetic-records/${customerId}`,
-              input,
-            ),
-      ),
+    saveAestheticVisitRecord: (customerId, recordId, input, photos) => {
+      let payload: SchedulerAestheticVisitRecordWriteDto | FormData = input;
+      if (photos?.length) {
+        const form = new FormData();form.set("metadata",JSON.stringify(input));
+        for(const photo of photos) form.append("photos",photo);
+        payload=form;
+      }
+      const config = photos?.length ? {headers:{"Content-Type":"multipart/form-data"},timeout:90000} : {};
+      return data<SchedulerAestheticVisitRecordDto>(recordId
+        ? client.put(`/api/scheduler/aesthetic-records/${customerId}/${recordId}`,payload,config)
+        : client.post(`/api/scheduler/aesthetic-records/${customerId}`,payload,config));
+    },
+    auditAestheticExport: (customerId,id)=>data(client.post(`/api/scheduler/aesthetic-records/${customerId}/${id}/export`)),
     signAestheticVisitRecord: (customerId, recordId, input) =>
       data<SchedulerAestheticVisitRecordDto>(
         client.post(

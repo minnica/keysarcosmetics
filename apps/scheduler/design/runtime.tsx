@@ -229,3 +229,5 @@ export function SchedulerRuntime({ children }: { children: React.ReactNode }) {
     </>
   );
 }
+
+export const schedulerDesignMode = true;

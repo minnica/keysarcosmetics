@@ -1,3 +1,4 @@
+import { schedulerDesignMode } from "@scheduler/runtime";
 import type { DesignCabinSalesReport } from "../../../design/contracts";
 
 export type CabinSalesExportFormat = "xlsx" | "pdf";
@@ -31,7 +32,7 @@ async function exportXlsx(report: DesignCabinSalesReport) {
     ["Reporte", "Ventas por cabina"],
     ["Periodo", report.filters.dateFrom, report.filters.dateTo],
     ["Generado", new Date(report.generatedAt)],
-    ["Fuente", "Datos ficticios del entorno de diseño"],
+    ["Fuente", schedulerDesignMode ? "Datos ficticios del entorno de diseño" : "Agenda y tickets de POS"],
     [],
     ["Indicador", "Valor"],
     ["Sucursales", report.summary.branches],
@@ -212,7 +213,7 @@ async function exportPdf(report: DesignCabinSalesReport) {
   document.text("Keysar · Ventas por cabina", 14, 17);
   document.setFontSize(9);
   document.text(
-    `${report.filters.dateFrom} — ${report.filters.dateTo} · ${report.rows.length} visitantes · datos ficticios`,
+    `${report.filters.dateFrom} — ${report.filters.dateTo} · ${report.rows.length} visitantes · ${schedulerDesignMode ? "datos ficticios" : "Agenda y POS"}`,
     14,
     24,
   );

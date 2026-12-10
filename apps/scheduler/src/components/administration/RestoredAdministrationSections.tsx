@@ -1,5 +1,7 @@
 "use client";
 
+import { schedulerDesignMode } from "@scheduler/runtime";
+
 import { useEffect, useMemo, useState } from "react";
 import {
   Gift,
@@ -217,7 +219,7 @@ function CommissionDialog({
   draft: CommissionDraft;
   setDraft: React.Dispatch<React.SetStateAction<CommissionDraft>>;
   operations: SchedulerOperationalCatalogDto;
-  profiles: typeof schedulerDesignDemoAccounts;
+  profiles: ReadonlyArray<{id:string;name:string;access:string}>;
   onSaved: () => Promise<void>;
 }) {
   const [saving, setSaving] = useState(false);
@@ -634,6 +636,8 @@ function CommissionDialog({
 export function RestoredCommissionsSection() {
   const { bootstrap, canAccess } = useSchedulerSession();
   const canAdmin = canAccess("administration.commissions", "ADMIN");
+  const staffQuery = useSchedulerQuery(async () => schedulerDesignMode ? schedulerDesignDemoAccounts : (await schedulerDesignProposals.listAuthorizationAgents()).filter(a=>a.active&&a.source==="SCHEDULER").map(a=>({id:a.externalId,name:a.name,access:a.role})), [], {queryKey:"commission-viewer-profiles"});
+  const profiles=staffQuery.data??[];
   const currentProfileId = bootstrap?.user.id.replace(/^design-/, "") ?? "";
   const catalogQuery = useAdministrationData();
   const schemesQuery = useSchedulerQuery(
@@ -767,7 +771,7 @@ export function RestoredCommissionsSection() {
                       {scheme.viewerProfileIds
                         .map(
                           (id) =>
-                            schedulerDesignDemoAccounts.find(
+                            profiles.find(
                               (profile) => profile.id === id,
                             )?.name ?? id,
                         )
@@ -814,7 +818,7 @@ export function RestoredCommissionsSection() {
           draft={draft}
           setDraft={setDraft}
           operations={operations}
-          profiles={schedulerDesignDemoAccounts}
+          profiles={profiles}
           onSaved={onSaved}
         />
       ) : null}
@@ -1502,10 +1506,7 @@ function DesignStatusColorsSection() {
               pageSize={pageSize}
             />
             <p className="rounded-2xl bg-[#f8f5f1] p-4 text-sm leading-6 text-slate-500">
-              Los estados canónicos actualizan su color vigente en Agenda. Los
-              estados personalizados quedan listos como propuesta de catálogo;
-              asignarlos a citas requiere ampliar el enum y las transiciones del
-              contrato productivo antes de activarlos fuera de esta demo.
+              {schedulerDesignMode ? "Los estados canónicos actualizan su color vigente en Agenda. Los estados personalizados quedan listos como propuesta de catálogo; asignarlos a citas requiere ampliar el enum y las transiciones del contrato productivo antes de activarlos fuera de esta demo." : "Los estados canónicos actualizan su color vigente en Agenda. Los estados personalizados se guardan en el catálogo."}
             </p>
           </CardContent>
         </Card>

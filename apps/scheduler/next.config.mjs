@@ -24,7 +24,7 @@ export default function createNextConfig(phase) {
         : ".next",
     ...(designMode
       ? {
-          env: { NEXT_PUBLIC_API_URL: "https://scheduler-design.invalid" },
+          env: { NEXT_PUBLIC_API_URL: "https://scheduler-design.invalid",NEXT_PUBLIC_SCHEDULER_DESIGN:"1" },
           typescript: { tsconfigPath: "tsconfig.design.json" },
         }
       : {}),

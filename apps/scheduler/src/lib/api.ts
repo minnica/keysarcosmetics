@@ -2,7 +2,7 @@ import { createSchedulerApiClient } from "@cosmetics/api-client";
 
 const apiUrl = process.env["NEXT_PUBLIC_API_URL"] ?? "http://localhost:4000";
 
-export const schedulerApi = createSchedulerApiClient(apiUrl);
+export const schedulerApi = createSchedulerApiClient(apiUrl, {staffLoginPath: process.env["NEXT_PUBLIC_SCHEDULER_DESIGN"] === "1" ? "/api/auth/login" : "/api/scheduler/access/login"});
 
 export function schedulerApiErrorMessage(
   error: unknown,

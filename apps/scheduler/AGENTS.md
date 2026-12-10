@@ -1,7 +1,7 @@
 # Entorno de Producto para Scheduler
 
 Lee `CLAUDE.md` y `SCHEDULER_PO_GUIDE.md` en la raíz antes de modificar código.
-Esta rama permite prototipar cambios visuales y funcionales con datos ficticios.
+Estas instrucciones corresponden al runtime de diseño (`dev:design` y `build:design`). La integración con la API usa el runtime normal y las reglas de la raíz. En el entorno de diseño se trabaja con datos ficticios.
 
 - Ejecuta `pnpm --filter @cosmetics/scheduler dev:design` y abre localhost:3008.
 - Trabaja en `apps/scheduler`. Los mocks y contratos propuestos viven en `design/`.

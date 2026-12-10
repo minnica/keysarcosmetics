@@ -1,5 +1,7 @@
 "use client";
 
+import { schedulerDesignMode } from "@scheduler/runtime";
+
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
@@ -346,7 +348,7 @@ export function BranchCabinCommercialPanel({
                 <p className="mt-3 text-xs leading-5 text-slate-500">
                   {model.estimatedMonthlyAmount === null
                     ? "Cobro administrado por la integración comercial con POS."
-                    : `Estimado mensual demo: ${monthlyCurrency.format(model.estimatedMonthlyAmount)}.`}
+                    : `${schedulerDesignMode ? "Estimado mensual demo" : "Estimado mensual"}: ${monthlyCurrency.format(model.estimatedMonthlyAmount)}.`}
                 </p>
               </div>
             ))}
@@ -508,7 +510,7 @@ export function BranchCabinCommercialPanel({
               <div className="rounded-2xl border border-[#e6d8ca] bg-[#fbf7f2] p-4">
                 <div className="flex items-center gap-2 font-semibold text-slate-800">
                   <BadgeDollarSign className="h-4 w-4 text-[#ad8b67]" />
-                  Configuración comercial demo
+                  {schedulerDesignMode ? "Configuración comercial demo" : "Configuración comercial"}
                 </div>
                 <p className="mt-1 text-xs leading-5 text-slate-500">
                   Estos importes permiten validar la regla de renta; no ejecutan
@@ -556,7 +558,7 @@ export function BranchCabinCommercialPanel({
               {watch("cabinCapacity") === 1 ? "persona" : "personas"}.
               {estimatedMonthlyAmount !== null ? (
                 <span className="mt-1 block">
-                  Estimado mensual demo: {monthlyCurrency.format(estimatedMonthlyAmount)}.
+                  {schedulerDesignMode ? "Estimado mensual demo" : "Estimado mensual"}: {monthlyCurrency.format(estimatedMonthlyAmount)}.
                 </span>
               ) : (
                 <span className="mt-1 block">

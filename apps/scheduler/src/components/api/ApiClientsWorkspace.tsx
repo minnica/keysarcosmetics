@@ -1,5 +1,7 @@
 "use client";
 
+import { schedulerDesignMode } from "@scheduler/runtime";
+
 import {
   useEffect,
   useMemo,
@@ -663,7 +665,7 @@ export function ApiClientsWorkspace() {
   }
 
   async function openMasterEdit(customerId: string) {
-    if (!bootstrap?.canManageAccess || !bootstrap.mockModeEnabled) return;
+    if (!bootstrap?.canManageAccess || (!schedulerDesignMode && bootstrap.user.role!=="SUPER_ADMIN")) return;
     setSaving(true);
     try {
       const customerDetail = await schedulerApi.customerDetail(customerId, "");
@@ -920,6 +922,12 @@ export function ApiClientsWorkspace() {
   async function importCustomers(rows: SchedulerCustomerImportRow[]) {
     if (!branchId)
       throw new Error("Selecciona una sucursal antes de importar.");
+    if(!schedulerDesignMode){
+      const result=await schedulerApi.importCustomers({branchId,mode:"COMMIT",rows});
+      invalidateSchedulerQueries(schedulerCustomerQueryPrefix);
+      toast.success(`${result.imported} clientes importados en la sucursal seleccionada.`);
+      void results.reload();return;
+    }
     let imported = 0;
     const failures: string[] = [];
     for (const row of rows) {
@@ -1355,7 +1363,7 @@ export function ApiClientsWorkspace() {
                           <td className="px-5 py-4 text-right">
                             <div className="flex justify-end gap-2">
                               {bootstrap?.canManageAccess &&
-                              bootstrap.mockModeEnabled &&
+                              (schedulerDesignMode || bootstrap.user.role==="SUPER_ADMIN") &&
                               canWrite ? (
                                 <Button
                                   className="rounded-xl border-[#dfd5cc]"
@@ -1454,9 +1462,7 @@ export function ApiClientsWorkspace() {
         </section>
 
         <aside className="rounded-2xl border border-dashed border-[#d9c9bb] bg-white/60 px-5 py-4 text-xs leading-5 text-slate-500">
-          Audiencias y reporte de fichas permanecen como brecha B03. La
-          importación usa el alta canónica por registro en la demo; producción
-          deberá confirmar el lote en una transacción idempotente.
+          {schedulerDesignMode ? "Audiencias y reporte de fichas permanecen como brecha B03. La importación usa el alta canónica por registro en la demo; producción deberá confirmar el lote en una transacción idempotente." : "La importación valida cada fila y guarda el lote completo al confirmar."}
         </aside>
       </main>
 
@@ -1503,6 +1509,7 @@ export function ApiClientsWorkspace() {
         definitions={activeDefinitions}
         disabled={!canWrite || !branchId || definitions.loading}
         onImport={importCustomers}
+        onValidate={schedulerDesignMode||!branchId?undefined:async rows=>(await schedulerApi.importCustomers({branchId,mode:"CHECK",rows})).issues}
         onOpenChange={setImportOpen}
         open={importOpen}
         sources={sources.data ?? []}

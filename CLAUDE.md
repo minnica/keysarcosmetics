@@ -1379,6 +1379,16 @@ En GitHub Actions, `ENVELOPE_BASE_URL` (Sobres) y `PAYROLL_BASE_URL` (Nómina) a
 
 ---
 
+### Agenda aprobada por Producto e integración con datos reales (2026-12-09)
+
+La interfaz proviene de la revisión `5b17ee0` de `design/scheduler-po`. El runtime normal de `apps/scheduler` usa `NEXT_PUBLIC_API_URL` y los endpoints de Scheduler en la API compartida. `dev:design` y `build:design` conservan MSW y sus datos ficticios en un directorio de construcción independiente. En desarrollo se usa la BD del ambiente de desarrollo de la API. El proyecto de prueba de Nómina es independiente.
+
+- Las migraciones de diciembre agregan las visitas de cabina y su bitácora, las autorizaciones, los accesos del portal, expedientes y configuración operativa. La API reserva las plazas, registra las participantes y consume el código de operación dentro de una transacción. Las tablas nuevas tienen RLS y están reservadas a la conexión de servidor.
+- Las instalaciones compartidas con POS consultan los folios y saldos existentes. El flujo de abonos desde Agenda en sucursales POS queda pendiente de decisión de Producto. Las sucursales de agenda independiente admiten registros operativos de venta y abonos con código personal. Los reportes de comisiones de Agenda se calculan en Scheduler.
+- El portal usa canales verificados y códigos temporales. La entrega y el segundo factor se configuran con el proveedor HTTP documentado para Scheduler. `SCHEDULER_PUBLIC_URL` es el origen HTTPS de la agenda para los enlaces al personal. `SCHEDULER_PHOTO_RETENTION_DAYS` establece el vencimiento de nuevas imágenes. El worker de mensajes elimina los bytes vencidos. `SCHEDULER_DATA_ENCRYPTION_KEY` protege expedientes, fotografías y destinos de mensajería. `SCHEDULER_MESSAGE_MONTHLY_LIMIT` muestra el límite contratado si se configura.
+- En producción la API exige código operativo para las escrituras del calendario por omisión. `SCHEDULER_PO_ENABLED=true` habilita esa validación también en pruebas de aceptación y desarrollo. Las capturas con visitantes siempre requieren autorización. Al habilitar esa variable en la API, el proceso comprueba cada minuto las confirmaciones sin respuesta al término de la cita y registra las cancelaciones automáticas con actor de sistema.
+- Para validar la sustitución, aplicar las migraciones primero en desarrollo, probar las operaciones con cuentas y contactos de prueba y verificar la entrega con el proveedor configurado. La promoción de Scheduler sigue el apartado correspondiente del runbook de release y conserva el respaldo de producción.
+
 ## Mapa rápido del repositorio
 
 ### apps/payroll

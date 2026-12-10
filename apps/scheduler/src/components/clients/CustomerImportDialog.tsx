@@ -27,6 +27,7 @@ export function CustomerImportDialog({
   definitions,
   disabled,
   onImport,
+  onValidate,
   onOpenChange,
   open,
   sources,
@@ -34,6 +35,7 @@ export function CustomerImportDialog({
   branchName: string;
   definitions: SchedulerCustomerFieldDefinitionDto[];
   disabled: boolean;
+  onValidate?: ((rows: SchedulerCustomerImportRow[]) => Promise<SchedulerCustomerImportPreview["issues"]>) | undefined;
   onImport: (rows: SchedulerCustomerImportRow[]) => Promise<void>;
   onOpenChange: (open: boolean) => void;
   open: boolean;
@@ -61,9 +63,9 @@ export function CustomerImportDialog({
     setError(null);
     setFileName(file.name);
     try {
-      setPreview(
-        await readSchedulerCustomerImportFile(file, definitions, sources),
-      );
+      const next=await readSchedulerCustomerImportFile(file,definitions,sources);
+      if(onValidate&&next.rows.length&&!next.issues.some(i=>i.severity==="ERROR"))next.issues.push(...await onValidate(next.rows));
+      setPreview(next);
     } catch (cause) {
       setPreview(null);
       setError(

@@ -1,5 +1,7 @@
 "use client";
 
+import { schedulerDesignMode } from "@scheduler/runtime";
+
 import { useEffect, useMemo, useState } from "react";
 import {
   Badge,
@@ -465,8 +467,7 @@ export function CabinSalesReportWorkspace({
             </h1>
             <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-500">
               Venta, anticipo, saldo, especialista y contexto completo de cada
-              cita atendida. Esta propuesta usa datos ficticios y no sustituye
-              la venta canónica del POS.
+              cita atendida. {schedulerDesignMode ? "Esta propuesta usa datos ficticios y no sustituye la venta canónica del POS." : "Los importes provienen de los tickets de POS vinculados a cada visita."}
             </p>
           </div>
           <ReportExportActions

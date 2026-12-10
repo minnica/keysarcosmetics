@@ -629,7 +629,15 @@ export interface SchedulerAppointmentServiceWriteDto {
   membershipId?: string | null;
 }
 
+export interface SchedulerAppointmentWorkspaceCapture {
+  visit: Parameters<import("./scheduler-workspace").DesignProposalClient["saveAppointmentCabinVisit"]>[1];
+  answers?: import("./scheduler-workspace").DesignAppointmentAnswer[];
+  rememberSpecialist?: boolean;
+  purchaseAuthorizationToken?: string;
+}
 export interface SchedulerAppointmentCreateDto {
+  capture?: SchedulerAppointmentWorkspaceCapture;
+  authorizationToken?: string;
   branchId: string;
   customerId: string;
   startsAt: string;
@@ -647,6 +655,8 @@ export interface SchedulerAppointmentUpdateDto extends SchedulerAppointmentCreat
 }
 
 export interface SchedulerAppointmentMoveDto {
+  authorizationToken?: string;
+
   startsAt: string;
   expectedVersion: number;
   services?: SchedulerAppointmentServiceWriteDto[];
@@ -657,12 +667,18 @@ export interface SchedulerAppointmentMoveDto {
 }
 
 export interface SchedulerAppointmentStatusWriteDto {
+  authorizationToken?: string;
+  capture?: SchedulerAppointmentWorkspaceCapture;
+
   status: SchedulerAppointmentStatus;
   expectedVersion: number;
   reason?: string | null;
 }
 
 export interface SchedulerAppointmentCancelDto {
+  authorizationToken?: string;
+  journal?: {comment: string; tentativeDate?: string};
+
   expectedVersion: number;
   reason: string;
 }
@@ -772,6 +788,8 @@ export interface SchedulerAvailabilityDto {
 }
 
 export interface SchedulerScheduleBlockWriteDto {
+  authorizationToken?: string;
+
   branchId: string;
   professionalProfileId?: string | null;
   resourceId?: string | null;
@@ -1710,12 +1728,7 @@ export interface SchedulerAestheticVisitRecordWriteDto {
   products: string[];
   techniques: string[];
   recommendations: string;
-  photos: Array<
-    Pick<
-      SchedulerAestheticVisitPhotoDto,
-      "kind" | "area" | "fileName" | "mimeType" | "sizeBytes"
-    >
-  >;
+  photos: Array<Pick<SchedulerAestheticVisitPhotoDto,"kind" | "area" | "fileName" | "mimeType" | "sizeBytes"> & { id?: string }>;
   expectedVersion?: number;
   authorizationToken: string;
 }

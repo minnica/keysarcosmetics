@@ -1,3 +1,4 @@
+import { schedulerDesignMode } from "@scheduler/runtime";
 import type { SchedulerCustomerPortalDocumentDto } from "@cosmetics/types";
 
 function safeFileName(value: string): string {
@@ -93,6 +94,6 @@ export async function downloadCustomerPortalDocument(input: {
     margin,
     268,
   );
-  pdf.text("Generado desde el entorno de diseno - datos ficticios", margin, 275);
+  pdf.text(schedulerDesignMode ? "Generado desde el entorno de diseno - datos ficticios" : "Generado desde el portal de clientes", margin, 275);
   pdf.save(`${safeFileName(input.document.name) || "documento"}.pdf`);
 }

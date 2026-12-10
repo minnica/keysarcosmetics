@@ -92,6 +92,17 @@ describe('DataTable', () => {
     expect(screen.queryByText('Ana')).not.toBeInTheDocument()
   })
 
+  it('expone los tamaños del módulo y conserva el selector histórico por omisión', async () => {
+    const { user, rerender } = renderWithUser(<DataTable columns={columns} data={people} />)
+    const options = () => screen.getAllByRole('option').map(option => option.textContent)
+    await user.click(screen.getByRole('combobox'))
+    expect(options()).toEqual(['10', '20', '50', '100', 'TODOS'])
+    await user.keyboard('{Escape}')
+    rerender(<DataTable columns={columns} data={people} pageSizes={[20, 40, 60]} />)
+    await user.click(screen.getByRole('combobox'))
+    expect(options()).toEqual(['20', '40', '60', 'TODOS'])
+  })
+
   it('pagina, cambia el tamano de pagina y permite mostrar todos los registros', async () => {
     const { user } = renderWithUser(
       <DataTable columns={columns} data={people} pageSize={10} />,

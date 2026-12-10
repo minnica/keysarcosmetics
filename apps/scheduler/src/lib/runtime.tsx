@@ -6,3 +6,5 @@ import { SchedulerSessionProvider } from "./session";
 export function SchedulerRuntime({ children }: { children: React.ReactNode }) {
   return <SchedulerSessionProvider>{children}</SchedulerSessionProvider>;
 }
+
+export const schedulerDesignMode = false;

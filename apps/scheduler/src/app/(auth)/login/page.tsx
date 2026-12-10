@@ -13,7 +13,14 @@ export default function LoginPage() {
   const [hydrated, setHydrated] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => setHydrated(true), []);
+  useEffect(() => {
+    setHydrated(true);
+    const ticket = new URLSearchParams(window.location.hash.slice(1)).get("verificar");
+    if(ticket){
+      window.history.replaceState(null,"",window.location.pathname+window.location.search);
+      void schedulerApi.completeStaffVerification(ticket).then(()=>window.location.assign("/")).catch(cause=>setError(schedulerApiErrorMessage(cause)));
+    }
+  }, []);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();

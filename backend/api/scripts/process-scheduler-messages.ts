@@ -3,7 +3,15 @@ import { prisma } from "../src/prisma/client";
 import { processSchedulerMessageOutbox } from "../src/services/scheduler-messaging";
 
 async function main(): Promise<void> {
-  console.log(JSON.stringify(await processSchedulerMessageOutbox()));
+  const expiredPhotos = await prisma.schedulerAestheticPhoto.deleteMany({
+    where: { expiresAt: { lte: new Date() } },
+  });
+  console.log(
+    JSON.stringify({
+      ...(await processSchedulerMessageOutbox()),
+      expiredPhotos: expiredPhotos.count,
+    }),
+  );
 }
 
 main()

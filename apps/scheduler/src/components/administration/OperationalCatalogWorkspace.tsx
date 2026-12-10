@@ -2178,6 +2178,7 @@ export function OperationalCatalogWorkspace({
                   </h2>
                 </div>
                 <DataTable
+                  pageSizes={[20, 40, 60]}
                   columns={branchColumns}
                   data={candidates.branches}
                   emptyMessage="No hay sucursales autorizadas para configurar."
@@ -2208,6 +2209,7 @@ export function OperationalCatalogWorkspace({
                   <h2 className="admin-section-title">Empleados candidatos</h2>
                 </div>
                 <DataTable
+                  pageSizes={[20, 40, 60]}
                   columns={employeeColumns}
                   data={candidates.employees}
                   emptyMessage="No hay empleados dentro de tu alcance."
@@ -2240,6 +2242,7 @@ export function OperationalCatalogWorkspace({
                   </h2>
                 </div>
                 <DataTable
+                  pageSizes={[20, 40, 60]}
                   columns={serviceColumns}
                   data={candidates.services}
                   emptyMessage="No hay servicios canónicos disponibles."
@@ -2339,6 +2342,7 @@ export function OperationalCatalogWorkspace({
                   ) : null}
                 </div>
                 <DataTable
+                  pageSizes={[20, 40, 60]}
                   columns={resourceColumns}
                   data={catalog.resources}
                   emptyMessage="Crea la primera cabina, equipo o estación para esta agenda."

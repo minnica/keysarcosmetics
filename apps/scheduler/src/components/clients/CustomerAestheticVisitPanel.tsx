@@ -1,4 +1,5 @@
 "use client";
+import { schedulerDesignMode } from "@scheduler/runtime";
 
 import { useEffect, useMemo, useState, type ChangeEvent } from "react";
 import type {
@@ -48,7 +49,7 @@ const controlClass =
 type PhotoDraft = Pick<
   SchedulerAestheticVisitPhotoDto,
   "kind" | "area" | "fileName" | "mimeType" | "sizeBytes"
->;
+> & { id?:string; file?:File };
 
 type EditorState = {
   recordId: string | null;
@@ -118,6 +119,7 @@ function recordEditor(record: SchedulerAestheticVisitRecordDto): EditorState {
     techniques: record.techniques.join(", "),
     recommendations: record.recommendations,
     photos: record.photos.map((photo) => ({
+      id:photo.id,
       kind: photo.kind,
       area: photo.area,
       fileName: photo.fileName,
@@ -306,6 +308,7 @@ export function CustomerAestheticVisitPanel({
               : ("AFTER" as const),
           area: "Área tratada",
           fileName: file.name,
+          file,
           mimeType: file.type as PhotoDraft["mimeType"],
           sizeBytes: file.size,
         })),
@@ -335,12 +338,13 @@ export function CustomerAestheticVisitPanel({
           products: listValue(editor.products),
           techniques: listValue(editor.techniques),
           recommendations: editor.recommendations,
-          photos: editor.photos,
+          photos: editor.photos.map(({file: _file,...photo})=>photo),
           ...(editor.expectedVersion
             ? { expectedVersion: editor.expectedVersion }
             : {}),
           authorizationToken: authorization.token,
         },
+        schedulerDesignMode ? undefined : editor.photos.flatMap(photo=>photo.file?[photo.file]:[]),
       );
       setWorkspace((current) =>
         current
@@ -409,6 +413,7 @@ export function CustomerAestheticVisitPanel({
   async function exportPdf(record: SchedulerAestheticVisitRecordDto) {
     setExportingId(record.id);
     try {
+      if(!schedulerDesignMode)await schedulerApi.auditAestheticExport(customerId,record.id);
       await downloadAestheticRecordPdf(record, customerName);
       toast.success("Expediente PDF descargado.");
     } catch {

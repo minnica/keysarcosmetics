@@ -1,5 +1,7 @@
 "use client";
 
+import { schedulerDesignMode } from "@scheduler/runtime";
+
 import { useMemo, useState } from "react";
 import type {
   SchedulerCustomerPortalAccessChallengeDto,
@@ -215,7 +217,7 @@ function PortalAccess({
     overview: SchedulerCustomerPortalOverviewDto,
   ) => void;
 }) {
-  const [identifier, setIdentifier] = useState("cliente1@example.test");
+  const [identifier, setIdentifier] = useState(schedulerDesignMode ? "cliente1@example.test" : "");
   const [challenge, setChallenge] =
     useState<SchedulerCustomerPortalAccessChallengeDto | null>(null);
   const [code, setCode] = useState("");
@@ -314,7 +316,7 @@ function PortalAccess({
                     value={code}
                   />
                   <p className="mt-2 text-xs text-slate-400">
-                    En esta demo usa 246810.
+                    {schedulerDesignMode ? "En esta demo usa 246810." : "Ingresa el código que recibiste."}
                   </p>
                 </div>
                 {error ? (
@@ -559,7 +561,7 @@ export function SchedulerCustomerPortal() {
       await reloadOverview();
       setSignTarget(null);
       setSignatureName("");
-      toast.success("Firma de demostración registrada.");
+      toast.success(schedulerDesignMode ? "Firma de demostración registrada." : "Firma registrada.");
     } catch (cause) {
       toast.error(
         schedulerApiErrorMessage(cause, "No se pudo registrar la firma."),

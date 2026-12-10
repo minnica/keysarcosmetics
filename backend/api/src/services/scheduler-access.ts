@@ -81,6 +81,14 @@ export const schedulerAuthorizationRequirements: Record<
     screenKey: "scheduler/settings/records",
     capability: "WRITE",
   },
+  AESTHETIC_RECORD_VIEW: {
+    screenKey: "scheduler/settings/records",
+    capability: "READ",
+  },
+  AESTHETIC_RECORD_EDIT: {
+    screenKey: "scheduler/settings/records",
+    capability: "WRITE",
+  },
   PRIVATE_DOCUMENT_DOWNLOAD: {
     screenKey: "scheduler/administration/consents",
     capability: "READ",
@@ -127,6 +135,41 @@ export async function resolveSchedulerAccess(
       activo: true,
       sucursalId: true,
       empleadoId: true,
+      agendaAccess: {
+        select: {
+          active: true,
+          firstName: true,
+          lastName: true,
+          email: true,
+          branchIds: true,
+          position: {
+            select: {
+              id: true,
+              nombre: true,
+              activo: true,
+              canManageSchedulerAccess: true,
+              schedulerSelfProfessionalOnly: true,
+              schedulerScreenPermissions: {
+                orderBy: { screenKey: "asc" },
+              },
+              schedulerBranchAssignments: {
+                select: {
+                  branch: {
+                    select: {
+                      id: true,
+                      nombre: true,
+                      activa: true,
+                      schedulerProfile: {
+                        select: { standalone: true, active: true },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
       schedulerSecondaryCredential: {
         select: { active: true },
       },
@@ -149,7 +192,14 @@ export async function resolveSchedulerAccess(
               schedulerBranchAssignments: {
                 select: {
                   branch: {
-                    select: { id: true, nombre: true, activa: true },
+                    select: {
+                      id: true,
+                      nombre: true,
+                      activa: true,
+                      schedulerProfile: {
+                        select: { standalone: true, active: true },
+                      },
+                    },
                   },
                 },
               },
@@ -160,10 +210,16 @@ export async function resolveSchedulerAccess(
     },
   });
 
-  if (!user?.activo || (user.empleado && !user.empleado.activo)) return null;
+  if (
+    !user?.activo ||
+    user.agendaAccess?.active === false ||
+    (user.empleado && !user.empleado.activo)
+  )
+    return null;
 
   const isGlobalAdmin = user.rol === "SUPER_ADMIN";
-  const position = user.empleado?.position ?? null;
+  const position =
+    user.agendaAccess?.position ?? user.empleado?.position ?? null;
   const validPosition = position?.activo ? position : null;
   const canManageAccess = Boolean(
     isGlobalAdmin || validPosition?.canManageSchedulerAccess,
@@ -188,14 +244,28 @@ export async function resolveSchedulerAccess(
   if (isGlobalAdmin) {
     authorizedBranches = (
       await prisma.sucursal.findMany({
-        where: { activa: true },
+        where: {
+          OR: [
+            { activa: true },
+            { schedulerProfile: { standalone: true, active: true } },
+          ],
+        },
         orderBy: { nombre: "asc" },
-        select: { id: true, nombre: true, activa: true },
+        select: {
+          id: true,
+          nombre: true,
+          activa: true,
+          schedulerProfile: { select: { standalone: true, active: true } },
+        },
       })
     ).map((branch) => ({
       id: branch.id,
       name: branch.nombre,
-      active: branch.activa,
+      active:
+        branch.activa ||
+        !!(
+          branch.schedulerProfile?.standalone && branch.schedulerProfile.active
+        ),
     }));
     branchScope = "ALL_ACTIVE";
   } else if (validPosition?.schedulerBranchAssignments.length) {
@@ -203,7 +273,12 @@ export async function resolveSchedulerAccess(
       .map(({ branch }) => ({
         id: branch.id,
         name: branch.nombre,
-        active: branch.activa,
+        active:
+          branch.activa ||
+          !!(
+            branch.schedulerProfile?.standalone &&
+            branch.schedulerProfile.active
+          ),
       }))
       .sort((left, right) => left.name.localeCompare(right.name, "es"));
     branchScope = "ASSIGNED";
@@ -212,7 +287,12 @@ export async function resolveSchedulerAccess(
     if (ownBranchId) {
       const branch = await prisma.sucursal.findUnique({
         where: { id: ownBranchId },
-        select: { id: true, nombre: true, activa: true },
+        select: {
+          id: true,
+          nombre: true,
+          activa: true,
+          schedulerProfile: { select: { standalone: true, active: true } },
+        },
       });
       if (branch) {
         authorizedBranches = [
@@ -223,10 +303,31 @@ export async function resolveSchedulerAccess(
     }
   }
 
+  if (user.agendaAccess && !isGlobalAdmin) {
+    const allowed = await prisma.sucursal.findMany({
+      where: {
+        id: { in: user.agendaAccess.branchIds },
+        OR: [
+          { activa: true },
+          { schedulerProfile: { standalone: true, active: true } },
+        ],
+      },
+      select: { id: true, nombre: true },
+    });
+    const roleBranches = new Set(
+      validPosition?.schedulerBranchAssignments.map((a) => a.branch.id),
+    );
+    authorizedBranches = allowed
+      .filter((b) => !roleBranches.size || roleBranches.has(b.id))
+      .map((b) => ({ id: b.id, name: b.nombre, active: true }));
+    branchScope = "ASSIGNED";
+  }
   return {
     userId: user.id,
-    name: user.nombre,
-    email: user.email,
+    name: user.agendaAccess
+      ? [user.agendaAccess.firstName, user.agendaAccess.lastName].join(" ")
+      : user.nombre,
+    email: user.agendaAccess?.email ?? user.email,
     role: user.rol,
     employeeId: user.empleado?.id ?? user.empleadoId,
     positionId: validPosition?.id ?? null,

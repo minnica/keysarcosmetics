@@ -1,5 +1,7 @@
 "use client";
 
+import { schedulerDesignMode } from "@scheduler/runtime";
+
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { addDays, eachDayOfInterval, startOfMonth } from "date-fns";
@@ -2149,7 +2151,7 @@ export function ApiAgendaWorkspace() {
     prompt: OperationPrompt,
     operation: (grant: DesignOperationGrant | null) => Promise<void>,
   ) {
-    if (!bootstrap?.mockModeEnabled || !schedulerDesignProposals.available) {
+    if (!schedulerDesignProposals.available) {
       void operation(null);
       return;
     }
@@ -2165,6 +2167,7 @@ export function ApiAgendaWorkspace() {
     try {
       const grant = await schedulerDesignProposals.authorizeOperation({
         code,
+        ...(!schedulerDesignMode && selectedBranch ? {branchId: selectedBranch} : {}),
         purpose: operationPrompt.purpose,
         ...(operationPrompt.scopeKey
           ? { scopeKey: operationPrompt.scopeKey }
@@ -2426,7 +2429,6 @@ export function ApiAgendaWorkspace() {
             visitor.purchaseKind === "LAYAWAY",
         );
       if (
-        bootstrap?.mockModeEnabled &&
         schedulerDesignProposals.available &&
         requiresPurchaseAuthorization
       ) {
@@ -2491,7 +2493,7 @@ export function ApiAgendaWorkspace() {
   function saveLayawayPayment(amount: number) {
     if (!layawayPaymentRequest?.booking.clientId) return;
     const { booking, layaway } = layawayPaymentRequest;
-    const customerId = booking.clientId!;
+    const customerId = layaway.customerId;
     const liquidates = amount === layaway.balanceAmount;
     requestOperationAuthorization(
       {
@@ -2623,105 +2625,7 @@ export function ApiAgendaWorkspace() {
       const startsAt = slot?.startsAt ?? existing?.startsAt;
       if (!startsAt || !customerId)
         throw new Error("No fue posible resolver la cita.");
-      let savedAppointment: SchedulerAppointmentDto;
-      if (existing && appointmentDetailsLocked) {
-        savedAppointment = existing.canonical;
-      } else if (existing) {
-        const nextStatus =
-          schedulerBookingToCanonicalStatus[bookingDraft.status];
-        if (!["PENDING", "RESERVED", "CONFIRMED"].includes(nextStatus))
-          throw new Error(
-            "Usa los controles de estado de la tarjeta para esta transición.",
-          );
-        const notes =
-          [bookingDraft.notes.trim(), bookingDraft.internalNote.trim()]
-            .filter(Boolean)
-            .join("\n") || null;
-        const servicesInput =
-          existing.services.length > 1
-            ? buildSchedulerAppointmentMoveServices(
-                existing.canonical,
-                startsAt,
-              )
-            : [
-                {
-                  serviceProfileId: bookingDraft.serviceId,
-                  professionalProfileIds: [
-                    slot?.professionalProfileId ??
-                      existing.services[0]?.participants.find(
-                        (participant) => participant.role !== "RESOURCE",
-                      )?.id ??
-                      "",
-                  ].filter(Boolean),
-                  resourceIds:
-                    slot?.resourceIds ??
-                    existing.services[0]?.participants
-                      .filter((participant) => participant.role === "RESOURCE")
-                      .map((participant) => participant.id) ??
-                    [],
-                },
-              ];
-        const onlyMoves =
-          startsAt !== existing.startsAt &&
-          customerId === existing.customerId &&
-          nextStatus === existing.status &&
-          notes === existing.canonical.notes &&
-          (existing.services.length > 1 ||
-            bookingDraft.serviceId === existing.services[0]?.serviceProfileId);
-        if (onlyMoves) {
-          savedAppointment = await schedulerApi.moveAppointment(existing.id, {
-            startsAt,
-            services: servicesInput,
-            expectedVersion: existing.version,
-          });
-        } else {
-          savedAppointment = await schedulerApi.updateAppointment(existing.id, {
-            branchId: selectedBranch,
-            customerId,
-            startsAt,
-            status: nextStatus as "PENDING" | "RESERVED" | "CONFIRMED",
-            notes,
-            services: servicesInput,
-            expectedVersion: existing.version,
-          });
-        }
-      } else {
-        if (!slot) throw new Error("Selecciona un horario disponible.");
-        savedAppointment = await schedulerApi.createAppointment(
-          {
-            branchId: selectedBranch,
-            customerId,
-            startsAt: slot.startsAt,
-            status: schedulerBookingToCanonicalStatus[bookingDraft.status] as
-              | "PENDING"
-              | "RESERVED"
-              | "CONFIRMED",
-            notes:
-              [bookingDraft.notes.trim(), bookingDraft.internalNote.trim()]
-                .filter(Boolean)
-                .join("\n") || null,
-            services: [
-              {
-                serviceProfileId: bookingDraft.serviceId,
-                professionalProfileIds: [slot.professionalProfileId],
-                resourceIds: slot.resourceIds,
-              },
-            ],
-          },
-          bookingIntentKey,
-        );
-        createdAppointmentIntentRef.current = bookingIntentKey;
-      }
-      if (schedulerDesignProposals.available) {
-        if (!appointmentDetailsLocked) {
-          await schedulerDesignProposals.saveAppointmentAnswers(
-            savedAppointment.id,
-            additionalAnswers,
-          );
-        }
-        await schedulerDesignProposals.saveAppointmentCabinVisit(
-          savedAppointment.id,
-          {
+      const cabinVisit = {
             cabinResourceId: bookingDraft.cabinResourceId,
             cabinCapacity: bookingDraft.cabinCapacity,
             representativeId: bookingDraft.representativeId,
@@ -2770,7 +2674,113 @@ export function ApiAgendaWorkspace() {
                   ? visitor.membershipSellerSpecialistProfileId
                   : null,
             })),
+          };
+      const capture = { visit: cabinVisit, ...(!appointmentDetailsLocked ? {answers: additionalAnswers} : {}),
+        ...(!existing ? {rememberSpecialist: bookingDraft.rememberSpecialist} : {}),
+        ...(purchaseGrant ? {purchaseAuthorizationToken: purchaseGrant.token} : {}) };
+      const authorized = !schedulerDesignMode && grant ? {authorizationToken: grant.token} : {};
+      const workspace = schedulerDesignMode ? {} : {...authorized, capture};
+      let savedAppointment: SchedulerAppointmentDto;
+      if (existing && appointmentDetailsLocked) {
+        savedAppointment = existing.canonical;
+      } else if (existing) {
+        const nextStatus =
+          schedulerBookingToCanonicalStatus[bookingDraft.status];
+        if (!["PENDING", "RESERVED", "CONFIRMED"].includes(nextStatus))
+          throw new Error(
+            "Usa los controles de estado de la tarjeta para esta transición.",
+          );
+        const notes =
+          [bookingDraft.notes.trim(), bookingDraft.internalNote.trim()]
+            .filter(Boolean)
+            .join("\n") || null;
+        const servicesInput =
+          existing.services.length > 1
+            ? buildSchedulerAppointmentMoveServices(
+                existing.canonical,
+                startsAt,
+              )
+            : [
+                {
+                  serviceProfileId: bookingDraft.serviceId,
+                  professionalProfileIds: [
+                    slot?.professionalProfileId ??
+                      existing.services[0]?.participants.find(
+                        (participant) => participant.role !== "RESOURCE",
+                      )?.id ??
+                      "",
+                  ].filter(Boolean),
+                  resourceIds:
+                    slot?.resourceIds ??
+                    existing.services[0]?.participants
+                      .filter((participant) => participant.role === "RESOURCE")
+                      .map((participant) => participant.id) ??
+                    [],
+                },
+              ];
+        const onlyMoves =
+          startsAt !== existing.startsAt &&
+          customerId === existing.customerId &&
+          nextStatus === existing.status &&
+          notes === existing.canonical.notes &&
+          (existing.services.length > 1 ||
+            bookingDraft.serviceId === existing.services[0]?.serviceProfileId);
+        if (onlyMoves && schedulerDesignMode) {
+          savedAppointment = await schedulerApi.moveAppointment(existing.id, {
+            startsAt,
+            services: servicesInput,
+            expectedVersion: existing.version,
+          });
+        } else {
+          savedAppointment = await schedulerApi.updateAppointment(existing.id, {
+            ...workspace,
+            branchId: selectedBranch,
+            customerId,
+            startsAt,
+            status: nextStatus as "PENDING" | "RESERVED" | "CONFIRMED",
+            notes,
+            services: servicesInput,
+            expectedVersion: existing.version,
+          });
+        }
+      } else {
+        if (!slot) throw new Error("Selecciona un horario disponible.");
+        savedAppointment = await schedulerApi.createAppointment(
+          {
+            ...workspace,
+            branchId: selectedBranch,
+            customerId,
+            startsAt: slot.startsAt,
+            status: schedulerBookingToCanonicalStatus[bookingDraft.status] as
+              | "PENDING"
+              | "RESERVED"
+              | "CONFIRMED",
+            notes:
+              [bookingDraft.notes.trim(), bookingDraft.internalNote.trim()]
+                .filter(Boolean)
+                .join("\n") || null,
+            services: [
+              {
+                serviceProfileId: bookingDraft.serviceId,
+                professionalProfileIds: [slot.professionalProfileId],
+                resourceIds: slot.resourceIds,
+              },
+            ],
           },
+          bookingIntentKey,
+        );
+        createdAppointmentIntentRef.current = bookingIntentKey;
+      }
+      if (schedulerDesignMode && schedulerDesignProposals.available) {
+        if (!appointmentDetailsLocked) {
+          await schedulerDesignProposals.saveAppointmentAnswers(
+            savedAppointment.id,
+            additionalAnswers,
+          );
+        }
+        await schedulerDesignProposals.saveAppointmentCabinVisit(
+          savedAppointment.id,
+          cabinVisit,
           purchaseGrant?.token,
           completesAttendanceCapture ? (grant?.token ?? undefined) : undefined,
         );
@@ -2783,11 +2793,12 @@ export function ApiAgendaWorkspace() {
           );
         }
       }
-      if (completesAttendanceCapture) {
+      if (completesAttendanceCapture || (!schedulerDesignMode && appointmentDetailsLocked)) {
         savedAppointment = await schedulerApi.changeAppointmentStatus(
           savedAppointment.id,
           {
-            status: derivedAttendanceStatus,
+            ...workspace,
+            status: completesAttendanceCapture ? derivedAttendanceStatus : savedAppointment.status,
             expectedVersion: savedAppointment.version,
             ...(grant && schedulerDesignProposals.available
               ? { authorizationToken: grant.token }
@@ -2994,6 +3005,7 @@ export function ApiAgendaWorkspace() {
       async () => {
         const saved = existing
           ? await schedulerApi.updateScheduleBlock(existing.id, {
+              ...(!schedulerDesignMode && grant ? {authorizationToken: grant.token} : {}),
               branchId: selectedBranch,
               startsAt,
               endsAt,
@@ -3004,6 +3016,7 @@ export function ApiAgendaWorkspace() {
               expectedVersion: existing.version,
             })
           : await schedulerApi.createScheduleBlock({
+              ...(!schedulerDesignMode && grant ? {authorizationToken: grant.token} : {}),
               branchId: selectedBranch,
               startsAt,
               endsAt,
@@ -3050,6 +3063,7 @@ export function ApiAgendaWorkspace() {
     await runSchedulerMutation(
       () =>
         schedulerApi.cancelScheduleBlock(existing.id, {
+              ...(!schedulerDesignMode && grant ? {authorizationToken: grant.token} : {}),
           expectedVersion: existing.version,
           reason,
         }),
@@ -3172,6 +3186,7 @@ export function ApiAgendaWorkspace() {
         await runSchedulerMutation(
           () =>
             schedulerApi.moveAppointment(appointment.id, {
+              ...(!schedulerDesignMode && grant ? {authorizationToken: grant.token} : {}),
               startsAt,
               services,
               expectedVersion: appointment.version,
@@ -3344,12 +3359,13 @@ export function ApiAgendaWorkspace() {
         await runSchedulerMutation(
           () =>
             schedulerApi.cancelAppointment(appointment.id, {
+              ...(!schedulerDesignMode && grant ? {authorizationToken: grant.token, journal: { comment: cancelWithoutNextAppointment ? cancelReason.trim()+"\nNo cuenta con una próxima cita." : cancelReason.trim(), ...(cancelTentativeDate ? {tentativeDate: cancelTentativeDate} : {}) }} : {}),
               expectedVersion: appointment.version,
               reason: cancelReason.trim(),
             }),
           {
             onSuccess: async () => {
-              if (grant && schedulerDesignProposals.available) {
+              if (schedulerDesignMode && grant && schedulerDesignProposals.available) {
                 await schedulerDesignProposals.addAppointmentJournalEntry(
                   appointment.id,
                   {

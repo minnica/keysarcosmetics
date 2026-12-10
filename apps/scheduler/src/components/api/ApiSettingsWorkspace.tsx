@@ -1,5 +1,7 @@
 "use client";
 
+import { schedulerDesignMode } from "@scheduler/runtime";
+
 import {
   useCallback,
   useEffect,
@@ -710,7 +712,7 @@ function AuthorizationAgentsSettings() {
           <h2 className="settings-title">Códigos de movimiento</h2>
           <p className="settings-description">
             La identidad proviene de Scheduler o del CRM/POS. Asigna un código
-            ficticio único a cada persona. Los permisos para cambiar estados y
+            {schedulerDesignMode ? "ficticio único" : "único"} a cada persona. Los permisos para cambiar estados y
             registrar montos se asignan por puesto; los comentarios conservan
             permisos personales. Las altas locales sólo se habilitan cuando
             existe una sucursal de Agenda independiente.
