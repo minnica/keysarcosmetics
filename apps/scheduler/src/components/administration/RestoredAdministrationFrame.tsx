@@ -6,9 +6,9 @@ import { Badge, Button } from "@cosmetics/ui";
 
 export const restoredAdministrationCopy = {
   locals: {
-    title: "Comercios",
+    title: "Sucursales y cabinas",
     description:
-      "Configura cada comercio, su horario operativo y las sucursales asociadas.",
+      "Configura contratación, sucursales POS o independientes y sus cabinas en un solo lugar.",
   },
   professionals: {
     title: "Especialistas",
@@ -24,6 +24,11 @@ export const restoredAdministrationCopy = {
     title: "Comisiones",
     description:
       "Define reglas versionadas sin sustituir la liquidación final de Nómina.",
+  },
+  "smart-pricing": {
+    title: "Precios inteligentes",
+    description:
+      "Llena horarios de baja demanda con descuentos automáticos exclusivos para reservas del Marketplace.",
   },
   resources: {
     title: "Recursos",
@@ -41,9 +46,9 @@ export const restoredAdministrationCopy = {
       "Administra versiones de documentos privados y su trazabilidad por cliente.",
   },
   whatsapp: {
-    title: "Comunicaciones",
+    title: "Notificaciones",
     description:
-      "Prepara plantillas multicanal y supervisa el outbox sin confundir encolado con entrega.",
+      "Automatiza recordatorios por evento y supervisa reglas, entregas, respuestas y consumo.",
   },
   "gift-cards": {
     title: "Gift cards",

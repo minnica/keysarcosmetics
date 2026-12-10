@@ -1,5 +1,7 @@
 "use client";
 
+import { schedulerDesignMode } from "@scheduler/runtime";
+
 import {
   useEffect,
   useMemo,
@@ -15,7 +17,6 @@ import type {
   SchedulerCustomerFieldDefinitionDto,
   SchedulerCustomerFinancialHistoryDto,
   SchedulerCustomerSummaryDto,
-  SchedulerCustomerVisitHistoryDto,
 } from "@cosmetics/types";
 import {
   Badge,
@@ -40,6 +41,7 @@ import {
   ArrowRight,
   ChevronLeft,
   ChevronRight,
+  FileDown,
   FileText,
   GitMerge,
   History,
@@ -50,9 +52,9 @@ import {
   Plus,
   Search,
   ShieldCheck,
+  ShoppingBag,
   Upload,
   UserRound,
-  UsersRound,
   WalletCards,
 } from "lucide-react";
 import {
@@ -75,8 +77,26 @@ import {
   useSchedulerQuery,
 } from "./ApiState";
 import { CustomerEngagementPanel } from "@/components/clients/CustomerEngagementPanel";
+import { CustomerDuplicateReviewDialog } from "@/components/clients/CustomerDuplicateReviewDialog";
+import { CustomerExportDialog } from "@/components/clients/CustomerExportDialog";
+import { CustomerImportDialog } from "@/components/clients/CustomerImportDialog";
+import { SchedulerProtectedPhone } from "@/components/scheduler/SchedulerProtectedPhone";
+import { SchedulerPagination } from "@/components/shared/SchedulerPagination";
+import {
+  SchedulerClientAdvancedFilters,
+  type SchedulerClientAdvancedFilterValue,
+} from "@/components/clients/SchedulerClientAdvancedFilters";
+import { schedulerDesignProposals } from "@scheduler/design-proposals";
+import type {
+  DesignCustomerAdvancedResult,
+  DesignCustomerDuplicateCandidate,
+  DesignCustomerVisitHistoryDto,
+} from "../../../design/contracts";
+import type { SchedulerCustomerImportRow } from "@/lib/scheduler-customer-import";
+import { exportSchedulerReport } from "@/lib/scheduler-report-export";
 
 type SensitiveSection = "profile" | "visits" | "financial";
+type CustomerPageSize = 20 | 40 | 60 | "ALL";
 
 interface CustomerDraft {
   id: string | null;
@@ -140,6 +160,28 @@ const panelClass =
 const controlClass =
   "client-modal-control h-11 rounded-xl border-[#dfd5cc] bg-white text-[#364152] focus-visible:ring-[#c3a583]";
 
+const emptyAdvancedFilters: SchedulerClientAdvancedFilterValue = {
+  noAppointmentWithinDays: null,
+  appointmentStatuses: [],
+  serviceProfileIds: [],
+  birthdayMonth: null,
+  sellerNames: [],
+  customFields: {},
+};
+
+function advancedFilterCount(
+  value: SchedulerClientAdvancedFilterValue,
+): number {
+  return (
+    Number(value.noAppointmentWithinDays !== null) +
+    value.appointmentStatuses.length +
+    value.serviceProfileIds.length +
+    Number(value.birthdayMonth !== null) +
+    value.sellerNames.length +
+    Object.values(value.customFields).filter((entry) => entry.trim()).length
+  );
+}
+
 function initials(name: string): string {
   return name
     .split(/\s+/)
@@ -158,14 +200,25 @@ function formatDateTime(value: string | null): string {
   }).format(new Date(value));
 }
 
-function formatMoney(value: string): string {
+function formatMoney(value: string | number): string {
   const amount = Number(value);
   return Number.isFinite(amount)
     ? new Intl.NumberFormat("es-MX", {
         style: "currency",
         currency: "MXN",
       }).format(amount)
-    : value;
+    : String(value);
+}
+
+function currentDateInput(): string {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function hasAgendaInsights(
+  customer: SchedulerCustomerSummaryDto | DesignCustomerAdvancedResult,
+): customer is DesignCustomerAdvancedResult {
+  return "agenda" in customer;
 }
 
 function draftFromDetail(
@@ -214,7 +267,7 @@ function FormField({
   hint,
   children,
 }: {
-  htmlFor: string;
+  htmlFor?: string;
   label: string;
   required?: boolean;
   hint?: string;
@@ -310,14 +363,21 @@ export function ApiClientsWorkspace() {
   const { bootstrap, canAccess } = useSchedulerSession();
   const canWrite = canAccess("clients", "WRITE");
   const canAdmin = canAccess("clients", "ADMIN");
+  const canExportByRole = canAccess("clients", "EXPORT");
+  const canViewCustomerPhone = canAccess("clients", "EXCEPTION");
   const [queryInput, setQueryInput] = useState("");
   const [query, setQuery] = useState("");
   const [branchId, setBranchId] = useState(
     bootstrap?.authorizedBranchIds[0] ?? "",
   );
   const [sourceId, setSourceId] = useState("");
+  const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(false);
+  const [advancedFilters, setAdvancedFilters] =
+    useState<SchedulerClientAdvancedFilterValue>(emptyAdvancedFilters);
+  const [appliedAdvancedFilters, setAppliedAdvancedFilters] =
+    useState<SchedulerClientAdvancedFilterValue>(emptyAdvancedFilters);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
+  const [pageSize, setPageSize] = useState<CustomerPageSize>(20);
   const [editorOpen, setEditorOpen] = useState(false);
   const [draft, setDraft] = useState<CustomerDraft>(emptyDraft);
   const [saving, setSaving] = useState(false);
@@ -326,13 +386,16 @@ export function ApiClientsWorkspace() {
     useState<SchedulerCustomerSummaryDto | null>(null);
   const [detail, setDetail] = useState<SchedulerCustomerDetailDto | null>(null);
   const [detailExpiresAt, setDetailExpiresAt] = useState<string | null>(null);
-  const [visits, setVisits] = useState<SchedulerCustomerVisitHistoryDto | null>(
+  const [visits, setVisits] = useState<DesignCustomerVisitHistoryDto | null>(
     null,
   );
   const [financial, setFinancial] =
     useState<SchedulerCustomerFinancialHistoryDto | null>(null);
   const [visitPage, setVisitPage] = useState(1);
   const [financialPage, setFinancialPage] = useState(1);
+  const [visitPageSize, setVisitPageSize] = useState<CustomerPageSize>(20);
+  const [financialPageSize, setFinancialPageSize] =
+    useState<CustomerPageSize>(20);
   const [secrets, setSecrets] = useState<Record<SensitiveSection, string>>({
     profile: "",
     visits: "",
@@ -354,23 +417,66 @@ export function ApiClientsWorkspace() {
   const [mergeSecret, setMergeSecret] = useState("");
   const [mergeError, setMergeError] = useState<string | null>(null);
   const [merging, setMerging] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [duplicateReviewOpen, setDuplicateReviewOpen] = useState(false);
 
-  const results = useSchedulerQuery(
+  const queryPageSize = pageSize === "ALL" ? 5000 : pageSize;
+  const canonicalResults = useSchedulerQuery(
     () =>
       schedulerApi.searchCustomers({
         query,
         branchId,
         ...(sourceId ? { sourceId } : {}),
         page,
-        pageSize,
+        pageSize: queryPageSize,
       }),
-    [query, branchId, sourceId, page, pageSize],
+    [query, branchId, sourceId, page, queryPageSize],
     {
       queryKey: `${schedulerCustomerQueryPrefix}:search`,
       branchId,
-      enabled: query.length >= 2 && Boolean(branchId),
+      enabled: !schedulerDesignProposals.available && Boolean(branchId),
     },
   );
+  const advancedFilterKey = JSON.stringify(appliedAdvancedFilters);
+  const appliedAdvancedFilterCount = advancedFilterCount(
+    appliedAdvancedFilters,
+  );
+  const advancedResults = useSchedulerQuery(
+    () =>
+      schedulerDesignProposals.searchCustomersAdvanced({
+        query,
+        branchIds: branchId ? [branchId] : [],
+        ...(sourceId ? { sourceId } : {}),
+        ...(appliedAdvancedFilters.noAppointmentWithinDays
+          ? {
+              noAppointmentWithinDays:
+                appliedAdvancedFilters.noAppointmentWithinDays,
+            }
+          : {}),
+        appointmentStatuses: appliedAdvancedFilters.appointmentStatuses,
+        serviceProfileIds: appliedAdvancedFilters.serviceProfileIds,
+        ...(appliedAdvancedFilters.birthdayMonth
+          ? { birthdayMonth: appliedAdvancedFilters.birthdayMonth }
+          : {}),
+        sellerNames: appliedAdvancedFilters.sellerNames,
+        customFields: Object.entries(appliedAdvancedFilters.customFields)
+          .filter(([, value]) => value.trim())
+          .map(([definitionId, value]) => ({ definitionId, value })),
+        page,
+        pageSize: queryPageSize,
+      }),
+    [query, branchId, sourceId, page, queryPageSize, advancedFilterKey],
+    {
+      queryKey: `${schedulerCustomerQueryPrefix}:advanced-search`,
+      branchId,
+      enabled: schedulerDesignProposals.available && Boolean(branchId),
+    },
+  );
+  const results = schedulerDesignProposals.available
+    ? advancedResults
+    : canonicalResults;
   const sources = useSchedulerQuery(() => schedulerApi.customerSources(), [], {
     queryKey: `${schedulerCustomerQueryPrefix}:sources`,
   });
@@ -383,17 +489,67 @@ export function ApiClientsWorkspace() {
       enabled: Boolean(branchId),
     },
   );
+  const operationalCatalog = useSchedulerQuery(
+    () => schedulerApi.operationalCatalog(),
+    [],
+    { queryKey: `${schedulerCustomerQueryPrefix}:operational-catalog` },
+  );
+  const duplicateCandidates = useSchedulerQuery(
+    () =>
+      schedulerDesignProposals.customerDuplicateCandidates({
+        branchIds: branchId ? [branchId] : [],
+      }),
+    [branchId],
+    {
+      queryKey: `${schedulerCustomerQueryPrefix}:duplicates`,
+      branchId,
+      enabled:
+        schedulerDesignProposals.available && canAdmin && Boolean(branchId),
+    },
+  );
 
   const totalPages = Math.max(
     1,
-    Math.ceil((results.data?.total ?? 0) / pageSize),
+    pageSize === "ALL" ? 1 : Math.ceil((results.data?.total ?? 0) / pageSize),
   );
-  const pageStart = results.data?.total ? (page - 1) * pageSize + 1 : 0;
-  const pageEnd = Math.min(page * pageSize, results.data?.total ?? 0);
+  const pageStart = results.data?.total
+    ? pageSize === "ALL"
+      ? 1
+      : (page - 1) * pageSize + 1
+    : 0;
+  const pageEnd =
+    pageSize === "ALL"
+      ? (results.data?.total ?? 0)
+      : Math.min(page * pageSize, results.data?.total ?? 0);
   const activeDefinitions = useMemo(
     () => definitions.data?.filter((definition) => definition.active) ?? [],
     [definitions.data],
   );
+  const advancedServices = useMemo(
+    () =>
+      (operationalCatalog.data?.services ?? [])
+        .filter((service) => service.active)
+        .map((service) => ({ id: service.id, name: service.name })),
+    [operationalCatalog.data?.services],
+  );
+  const advancedSellers = useMemo(
+    () => [
+      ...new Set([
+        ...(operationalCatalog.data?.professionals ?? [])
+          .filter((professional) => professional.active)
+          .map((professional) => professional.name),
+        ...(activeDefinitions.find(
+          (definition) => definition.key === "salesOwner",
+        )?.options ?? []),
+      ]),
+    ],
+    [activeDefinitions, operationalCatalog.data?.professionals],
+  );
+  const draftAdvancedFilterCount = advancedFilterCount(advancedFilters);
+  const hasSearchRequest =
+    query.length >= 2 ||
+    appliedAdvancedFilterCount > 0 ||
+    (schedulerDesignProposals.available && Boolean(sourceId));
 
   function clearSensitive(section?: SensitiveSection) {
     const sections: SensitiveSection[] = section
@@ -487,18 +643,40 @@ export function ApiClientsWorkspace() {
   function submitSearch(event?: FormEvent) {
     event?.preventDefault();
     const next = queryInput.trim();
-    if (next.length < 2) {
-      toast.error("Escribe al menos dos caracteres para buscar.");
+    if (next.length > 0 && next.length < 2) {
+      toast.error("Escribe al menos dos caracteres o deja el texto vacío.");
       return;
     }
     setPage(1);
     setQuery(next);
+    setAppliedAdvancedFilters({
+      ...advancedFilters,
+      appointmentStatuses: [...advancedFilters.appointmentStatuses],
+      serviceProfileIds: [...advancedFilters.serviceProfileIds],
+      sellerNames: [...advancedFilters.sellerNames],
+      customFields: { ...advancedFilters.customFields },
+    });
   }
 
   function openCreate() {
     setDraft({ ...emptyDraft, customFields: {} });
     setConflict(null);
     setEditorOpen(true);
+  }
+
+  async function openMasterEdit(customerId: string) {
+    if (!bootstrap?.canManageAccess || (!schedulerDesignMode && bootstrap.user.role!=="SUPER_ADMIN")) return;
+    setSaving(true);
+    try {
+      const customerDetail = await schedulerApi.customerDetail(customerId, "");
+      setDraft(draftFromDetail(customerDetail, activeDefinitions));
+      setConflict(null);
+      setEditorOpen(true);
+    } catch (cause) {
+      toast.error(schedulerApiErrorMessage(cause));
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function saveCustomer(event: FormEvent) {
@@ -618,7 +796,11 @@ export function ApiClientsWorkspace() {
           await schedulerApi.customerVisits(
             recordCustomer.id,
             authorization.token,
-            { branchId, page: visitPage, pageSize: 10 },
+            {
+              branchId,
+              page: visitPage,
+              pageSize: visitPageSize === "ALL" ? 5000 : visitPageSize,
+            },
           ),
         );
         retainSensitive(section, authorization.expiresAt, () =>
@@ -629,7 +811,11 @@ export function ApiClientsWorkspace() {
           await schedulerApi.customerFinancialHistory(
             recordCustomer.id,
             authorization.token,
-            { branchId, page: financialPage, pageSize: 10 },
+            {
+              branchId,
+              page: financialPage,
+              pageSize: financialPageSize === "ALL" ? 5000 : financialPageSize,
+            },
           ),
         );
         retainSensitive(section, authorization.expiresAt, () =>
@@ -655,6 +841,20 @@ export function ApiClientsWorkspace() {
     clearSensitive(section);
     if (section === "visits") setVisitPage(next);
     else setFinancialPage(next);
+  }
+
+  function changeSensitivePageSize(
+    section: "visits" | "financial",
+    next: CustomerPageSize,
+  ) {
+    clearSensitive(section);
+    if (section === "visits") {
+      setVisitPage(1);
+      setVisitPageSize(next);
+    } else {
+      setFinancialPage(1);
+      setFinancialPageSize(next);
+    }
   }
 
   function toggleMergeCustomer(customer: SchedulerCustomerSummaryDto) {
@@ -705,6 +905,7 @@ export function ApiClientsWorkspace() {
         authorizationToken: authorization.token,
       });
       invalidateSchedulerQueries(schedulerCustomerQueryPrefix);
+      void duplicateCandidates.reload();
       setMergeOpen(false);
       setMergeSelection([]);
       toast.success(
@@ -716,6 +917,88 @@ export function ApiClientsWorkspace() {
       setMerging(false);
       setMergeSecret("");
     }
+  }
+
+  async function importCustomers(rows: SchedulerCustomerImportRow[]) {
+    if (!branchId)
+      throw new Error("Selecciona una sucursal antes de importar.");
+    if(!schedulerDesignMode){
+      const result=await schedulerApi.importCustomers({branchId,mode:"COMMIT",rows});
+      invalidateSchedulerQueries(schedulerCustomerQueryPrefix);
+      toast.success(`${result.imported} clientes importados en la sucursal seleccionada.`);
+      void results.reload();return;
+    }
+    let imported = 0;
+    const failures: string[] = [];
+    for (const row of rows) {
+      try {
+        await schedulerApi.createCustomer({ ...row.input, branchId });
+        imported += 1;
+      } catch (cause) {
+        failures.push(
+          `Fila ${row.rowNumber}: ${schedulerApiErrorMessage(cause, "No fue posible crear el cliente.")}`,
+        );
+      }
+    }
+    invalidateSchedulerQueries(schedulerCustomerQueryPrefix);
+    if (failures.length) {
+      toast.error(
+        `${imported} clientes importados y ${failures.length} rechazados. ${failures.slice(0, 2).join(" ")}`,
+      );
+    } else {
+      toast.success(
+        `${imported} clientes importados en la sucursal seleccionada.`,
+      );
+    }
+    void results.reload();
+  }
+
+  async function exportCustomers(secret?: string) {
+    if (!branchId) throw new Error("Selecciona una sucursal para exportar.");
+    setExporting(true);
+    try {
+      let authorizationToken: string | undefined;
+      if (!canExportByRole) {
+        if (!secret) throw new Error("Ingresa un código autorizado.");
+        const authorization = await schedulerApi.createAuthorization({
+          secret,
+          purpose: "SENSITIVE_EXPORT",
+          screenKey: "scheduler/clients",
+          branchId,
+          targetType: "SchedulerReport",
+          targetId: "CUSTOMERS",
+        });
+        authorizationToken = authorization.token;
+      }
+      const dataset = await schedulerApi.exportReport(
+        "CUSTOMERS",
+        {
+          dateFrom: "2000-01-01",
+          dateTo: currentDateInput(),
+          branchIds: [branchId],
+          ...(query.trim() ? { search: query.trim() } : {}),
+        },
+        authorizationToken,
+      );
+      await exportSchedulerReport(dataset, "xlsx");
+      toast.success(
+        `Se exportaron ${dataset.rows.length} clientes del alcance autorizado.`,
+      );
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  function reviewDuplicate(candidate: DesignCustomerDuplicateCandidate) {
+    setMergeSelection([...candidate.customers]);
+    setMergeTargetId(candidate.customers[1].id);
+    setMergeReason(
+      `Unificación revisada por ${candidate.reasons.map((reason) => reason.label.toLocaleLowerCase("es-MX")).join(" y ")}.`,
+    );
+    setMergeSecret("");
+    setMergeError(null);
+    setDuplicateReviewOpen(false);
+    setMergeOpen(true);
   }
 
   return (
@@ -735,11 +1018,25 @@ export function ApiClientsWorkspace() {
           <div className="flex flex-wrap items-center gap-3">
             <Button
               className="h-11 rounded-xl border-[#e7ddd4] bg-white px-4 text-[#ad8b67] disabled:opacity-65"
-              disabled
-              title="La importación masiva requiere un contrato de validación y conciliación (B03)."
+              disabled={!canWrite || !branchId || definitions.loading}
+              onClick={() => setImportOpen(true)}
+              title="Importar con una plantilla validada para la sucursal seleccionada."
               variant="outline"
             >
               <Upload className="mr-2 h-4 w-4" /> Importar clientes
+            </Button>
+            <Button
+              className="h-11 rounded-xl border-[#e7ddd4] bg-white px-4 text-[#ad8b67] disabled:opacity-65"
+              disabled={
+                !branchId ||
+                (!canExportByRole &&
+                  !bootstrap?.secondaryAuthorizationConfigured)
+              }
+              onClick={() => setExportOpen(true)}
+              title="Descargar clientes con permiso de rol o código autorizado."
+              variant="outline"
+            >
+              <FileDown className="mr-2 h-4 w-4" /> Exportar clientes
             </Button>
             {canWrite ? (
               <Button
@@ -763,13 +1060,13 @@ export function ApiClientsWorkspace() {
           aria-label="Búsqueda y filtros de clientes"
         >
           <form
-            className="grid gap-4 p-5 lg:grid-cols-[minmax(280px,1fr)_minmax(210px,0.35fr)_minmax(190px,0.3fr)_auto] lg:items-end"
+            className="grid gap-4 p-5 lg:grid-cols-[minmax(280px,1fr)_minmax(210px,0.35fr)_minmax(190px,0.3fr)_auto] lg:items-start"
             onSubmit={submitSearch}
           >
             <FormField
               htmlFor="customer-query"
               label="Buscar cliente"
-              hint="Nombre, teléfono, correo o alias; mínimo 2 caracteres."
+              hint="Nombre, teléfono, correo o alias; también puedes buscar sólo con filtros."
             >
               <span className="relative block">
                 <Search className="pointer-events-none absolute left-3.5 top-3.5 h-4 w-4 text-slate-400" />
@@ -830,13 +1127,30 @@ export function ApiClientsWorkspace() {
               </Select>
             </FormField>
             <Button
-              className="h-11 rounded-xl bg-[#263649] px-5 text-white hover:bg-[#1d2b3a]"
-              disabled={queryInput.trim().length < 2}
+              className="h-11 rounded-xl bg-[#263649] px-5 text-white hover:bg-[#1d2b3a] lg:mt-7"
+              disabled={queryInput.trim().length === 1}
               type="submit"
             >
               <Search className="mr-2 h-4 w-4" /> Buscar
             </Button>
           </form>
+          {schedulerDesignProposals.available ? (
+            <SchedulerClientAdvancedFilters
+              activeCount={draftAdvancedFilterCount}
+              definitions={activeDefinitions}
+              onChange={setAdvancedFilters}
+              onClear={() => {
+                setAdvancedFilters(emptyAdvancedFilters);
+                setAppliedAdvancedFilters(emptyAdvancedFilters);
+                setPage(1);
+              }}
+              onOpenChange={setAdvancedFiltersOpen}
+              open={advancedFiltersOpen}
+              sellers={advancedSellers}
+              services={advancedServices}
+              value={advancedFilters}
+            />
+          ) : null}
         </section>
 
         {canAdmin ? (
@@ -857,6 +1171,19 @@ export function ApiClientsWorkspace() {
               <span className="text-xs font-semibold text-[#8e6c4b]">
                 {mergeSelection.length}/2 seleccionados
               </span>
+              {schedulerDesignProposals.available ? (
+                <Button
+                  className="rounded-xl"
+                  onClick={() => setDuplicateReviewOpen(true)}
+                  size="sm"
+                  variant="outline"
+                >
+                  Ver repetidos
+                  {duplicateCandidates.data?.length
+                    ? ` (${duplicateCandidates.data.length})`
+                    : ""}
+                </Button>
+              ) : null}
               <Button
                 className="rounded-xl"
                 disabled={mergeSelection.length !== 2}
@@ -879,7 +1206,9 @@ export function ApiClientsWorkspace() {
               <h2 className="mt-1 font-semibold text-[#263649]">
                 {query
                   ? `Coincidencias para “${query}”`
-                  : "Consulta la base compartida"}
+                  : hasSearchRequest
+                    ? `${appliedAdvancedFilterCount + Number(Boolean(sourceId))} filtros combinados`
+                    : "Todos los clientes"}
               </h2>
             </div>
             {results.data ? (
@@ -889,17 +1218,14 @@ export function ApiClientsWorkspace() {
             ) : null}
           </div>
 
-          {query.length < 2 ? (
+          {!branchId ? (
             <div className="flex min-h-64 flex-col items-center justify-center px-6 py-12 text-center">
               <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#f5ede4] text-[#ad8b67]">
-                <UsersRound className="h-6 w-6" />
+                <MapPin className="h-6 w-6" />
               </span>
-              <h3 className="mt-4 font-semibold">
-                Busca una identidad compartida
-              </h3>
+              <h3 className="mt-4 font-semibold">Selecciona una sucursal</h3>
               <p className="mt-2 max-w-md text-sm leading-6 text-slate-500">
-                El backend exige una búsqueda acotada para proteger la base y
-                respetar el alcance de sucursal.
+                Elige la sucursal para consultar su base de clientes.
               </p>
             </div>
           ) : (
@@ -917,7 +1243,9 @@ export function ApiClientsWorkspace() {
                 aria-label="Tabla de clientes"
                 tabIndex={0}
               >
-                <table className="w-full min-w-[960px] text-left text-sm">
+                <table
+                  className={`${schedulerDesignProposals.available ? "min-w-[1180px]" : "min-w-[960px]"} w-full text-left text-sm`}
+                >
                   <thead className="bg-[#faf8f5] text-xs font-semibold text-[#526273]">
                     <tr>
                       {canAdmin ? (
@@ -927,6 +1255,9 @@ export function ApiClientsWorkspace() {
                       <th className="px-5 py-4">Contacto</th>
                       <th className="px-5 py-4">Procedencia</th>
                       <th className="px-5 py-4">Cartera vigente</th>
+                      {schedulerDesignProposals.available ? (
+                        <th className="px-5 py-4">Actividad de agenda</th>
+                      ) : null}
                       <th className="px-5 py-4 text-right">Opciones</th>
                     </tr>
                   </thead>
@@ -979,7 +1310,10 @@ export function ApiClientsWorkspace() {
                           </td>
                           <td className="px-5 py-4 text-slate-500">
                             <span className="block">
-                              {customer.phone || "Sin teléfono"}
+                              <SchedulerProtectedPhone
+                                canView={canViewCustomerPhone}
+                                phone={customer.phone}
+                              />
                             </span>
                             <span className="mt-1 block text-xs">
                               {customer.email || "Sin correo"}
@@ -1000,19 +1334,62 @@ export function ApiClientsWorkspace() {
                                   ))
                               : "Sin cartera vigente"}
                           </td>
+                          {schedulerDesignProposals.available ? (
+                            <td className="px-5 py-4 text-slate-500">
+                              {hasAgendaInsights(customer) ? (
+                                <div className="space-y-1.5">
+                                  <p className="text-xs font-semibold text-[#526273]">
+                                    {customer.agenda.lastAppointmentAt
+                                      ? `Última: ${formatDateTime(customer.agenda.lastAppointmentAt)}`
+                                      : "Sin citas registradas"}
+                                  </p>
+                                  <div className="flex flex-wrap gap-1.5 text-[0.68rem]">
+                                    <span className="rounded-full bg-emerald-50 px-2 py-1 text-emerald-700">
+                                      {customer.agenda.attendedCount} asistidas
+                                    </span>
+                                    <span className="rounded-full bg-rose-50 px-2 py-1 text-rose-700">
+                                      {customer.agenda.canceledCount} canceladas
+                                    </span>
+                                    <span className="rounded-full bg-slate-100 px-2 py-1 text-slate-600">
+                                      {customer.agenda.noShowCount} no show
+                                    </span>
+                                  </div>
+                                </div>
+                              ) : (
+                                "Sin métricas"
+                              )}
+                            </td>
+                          ) : null}
                           <td className="px-5 py-4 text-right">
-                            <Button
-                              className="rounded-xl border-[#dfd5cc]"
-                              onClick={() => {
-                                closeRecord();
-                                setRecordCustomer(customer);
-                              }}
-                              size="sm"
-                              variant="outline"
-                            >
-                              <FileText className="mr-2 h-3.5 w-3.5" />
-                              Expediente
-                            </Button>
+                            <div className="flex justify-end gap-2">
+                              {bootstrap?.canManageAccess &&
+                              (schedulerDesignMode || bootstrap.user.role==="SUPER_ADMIN") &&
+                              canWrite ? (
+                                <Button
+                                  className="rounded-xl border-[#dfd5cc]"
+                                  onClick={() =>
+                                    void openMasterEdit(customer.id)
+                                  }
+                                  size="sm"
+                                  variant="outline"
+                                >
+                                  <Pencil className="mr-2 h-3.5 w-3.5" />
+                                  Editar
+                                </Button>
+                              ) : null}
+                              <Button
+                                className="rounded-xl border-[#dfd5cc]"
+                                onClick={() => {
+                                  closeRecord();
+                                  setRecordCustomer(customer);
+                                }}
+                                size="sm"
+                                variant="outline"
+                              >
+                                <FileText className="mr-2 h-3.5 w-3.5" />
+                                Expediente
+                              </Button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -1027,17 +1404,23 @@ export function ApiClientsWorkspace() {
                     aria-label="Clientes por página"
                     className="rounded-lg border border-[#e7ddd4] bg-white px-2 py-2"
                     onChange={(event) => {
-                      setPageSize(Number(event.target.value));
+                      const nextPageSize = event.target.value;
+                      setPageSize(
+                        nextPageSize === "ALL"
+                          ? "ALL"
+                          : (Number(nextPageSize) as CustomerPageSize),
+                      );
                       setPage(1);
                       setMergeSelection([]);
                     }}
                     value={pageSize}
                   >
-                    {[25, 50, 100].map((size) => (
+                    {[20, 40, 60].map((size) => (
                       <option key={size} value={size}>
                         {size}
                       </option>
                     ))}
+                    <option value="ALL">Todos</option>
                   </select>
                   por página
                 </label>
@@ -1079,15 +1462,13 @@ export function ApiClientsWorkspace() {
         </section>
 
         <aside className="rounded-2xl border border-dashed border-[#d9c9bb] bg-white/60 px-5 py-4 text-xs leading-5 text-slate-500">
-          Audiencias, importación masiva y reporte de fichas permanecen visibles
-          como brecha B03: no se simulan ni se generan archivos parciales hasta
-          contar con contratos canónicos. Recordatorios y encuestas conservan
-          sus rutas para RV6/RV7.
+          {schedulerDesignMode ? "Audiencias y reporte de fichas permanecen como brecha B03. La importación usa el alta canónica por registro en la demo; producción deberá confirmar el lote en una transacción idempotente." : "La importación valida cada fila y guarda el lote completo al confirmar."}
         </aside>
       </main>
 
       <CustomerEditorDialog
         activeDefinitions={activeDefinitions}
+        canViewCustomerPhone={canViewCustomerPhone}
         conflict={conflict}
         definitionsError={definitions.error}
         definitionsLoading={definitions.loading}
@@ -1112,7 +1493,7 @@ export function ApiClientsWorkspace() {
             window.clearTimeout(editorSensitiveTimer.current);
             editorSensitiveTimer.current = null;
           }
-          if (query) void results.reload();
+          void results.reload();
         }}
         onSubmit={(event) => void saveCustomer(event)}
         open={editorOpen}
@@ -1120,12 +1501,51 @@ export function ApiClientsWorkspace() {
         sources={sources.data ?? []}
       />
 
+      <CustomerImportDialog
+        branchName={
+          bootstrap?.authorizedBranches.find((branch) => branch.id === branchId)
+            ?.name ?? "Sucursal seleccionada"
+        }
+        definitions={activeDefinitions}
+        disabled={!canWrite || !branchId || definitions.loading}
+        onImport={importCustomers}
+        onValidate={schedulerDesignMode||!branchId?undefined:async rows=>(await schedulerApi.importCustomers({branchId,mode:"CHECK",rows})).issues}
+        onOpenChange={setImportOpen}
+        open={importOpen}
+        sources={sources.data ?? []}
+      />
+
+      <CustomerExportDialog
+        branchName={
+          bootstrap?.authorizedBranches.find((branch) => branch.id === branchId)
+            ?.name ?? "Sucursal seleccionada"
+        }
+        exporting={exporting}
+        onExport={exportCustomers}
+        onOpenChange={setExportOpen}
+        open={exportOpen}
+        requiresCode={!canExportByRole}
+      />
+
+      <CustomerDuplicateReviewDialog
+        canViewCustomerPhone={canViewCustomerPhone}
+        candidates={duplicateCandidates.data ?? []}
+        error={duplicateCandidates.error}
+        loading={duplicateCandidates.loading}
+        onOpenChange={setDuplicateReviewOpen}
+        onRetry={() => void duplicateCandidates.reload()}
+        onReview={reviewDuplicate}
+        open={duplicateReviewOpen}
+      />
+
       <CustomerRecordDialog
         branchId={branchId}
+        canViewCustomerPhone={canViewCustomerPhone}
         configured={Boolean(bootstrap?.secondaryAuthorizationConfigured)}
         detail={detail}
         financial={financial}
         financialPage={financialPage}
+        financialPageSize={financialPageSize}
         loading={sensitiveLoading}
         errors={sensitiveErrors}
         onClose={closeRecord}
@@ -1151,6 +1571,7 @@ export function ApiClientsWorkspace() {
           }, retention);
         }}
         onPageChange={changeSensitivePage}
+        onPageSizeChange={changeSensitivePageSize}
         onSecretChange={(section, value) =>
           setSecrets((current) => ({ ...current, [section]: value }))
         }
@@ -1160,6 +1581,7 @@ export function ApiClientsWorkspace() {
         secrets={secrets}
         visits={visits}
         visitPage={visitPage}
+        visitPageSize={visitPageSize}
         canWrite={canWrite}
       />
 
@@ -1189,6 +1611,7 @@ export function ApiClientsWorkspace() {
 
 function CustomerEditorDialog({
   activeDefinitions,
+  canViewCustomerPhone,
   conflict,
   definitionsError,
   definitionsLoading,
@@ -1202,6 +1625,7 @@ function CustomerEditorDialog({
   sources,
 }: {
   activeDefinitions: SchedulerCustomerFieldDefinitionDto[];
+  canViewCustomerPhone: boolean;
   conflict: string | null;
   definitionsError: string | null;
   definitionsLoading: boolean;
@@ -1279,20 +1703,37 @@ function CustomerEditorDialog({
                     value={draft.preferredName}
                   />
                 </FormField>
-                <FormField htmlFor="customer-phone" label="Teléfono">
-                  <Input
-                    autoComplete="tel"
-                    className={controlClass}
-                    id="customer-phone"
-                    inputMode="tel"
-                    onChange={(event) =>
-                      onDraftChange((value) => ({
-                        ...value,
-                        phone: event.target.value,
-                      }))
-                    }
-                    value={draft.phone}
-                  />
+                <FormField
+                  {...(draft.id && !canViewCustomerPhone
+                    ? {}
+                    : { htmlFor: "customer-phone" })}
+                  label="Teléfono"
+                >
+                  {draft.id && !canViewCustomerPhone ? (
+                    <div
+                      className={`${controlClass} flex items-center px-4 text-slate-500`}
+                      id="customer-phone"
+                    >
+                      <SchedulerProtectedPhone
+                        canView={false}
+                        phone={draft.phone || "protected"}
+                      />
+                    </div>
+                  ) : (
+                    <Input
+                      autoComplete="tel"
+                      className={controlClass}
+                      id="customer-phone"
+                      inputMode="tel"
+                      onChange={(event) =>
+                        onDraftChange((value) => ({
+                          ...value,
+                          phone: event.target.value,
+                        }))
+                      }
+                      value={draft.phone}
+                    />
+                  )}
                 </FormField>
                 <FormField htmlFor="customer-email" label="Correo principal">
                   <Input
@@ -1597,16 +2038,19 @@ function CustomerCustomField({
 
 function CustomerRecordDialog({
   branchId,
+  canViewCustomerPhone,
   canWrite,
   configured,
   detail,
   errors,
   financial,
   financialPage,
+  financialPageSize,
   loading,
   onClose,
   onEdit,
   onPageChange,
+  onPageSizeChange,
   onSecretChange,
   onUnlock,
   open,
@@ -1614,25 +2058,33 @@ function CustomerRecordDialog({
   secrets,
   visits,
   visitPage,
+  visitPageSize,
 }: {
   branchId: string;
+  canViewCustomerPhone: boolean;
   canWrite: boolean;
   configured: boolean;
   detail: SchedulerCustomerDetailDto | null;
   errors: Record<SensitiveSection, string | null>;
   financial: SchedulerCustomerFinancialHistoryDto | null;
   financialPage: number;
+  financialPageSize: CustomerPageSize;
   loading: SensitiveSection | null;
   onClose: () => void;
   onEdit: () => void;
   onPageChange: (section: "visits" | "financial", page: number) => void;
+  onPageSizeChange: (
+    section: "visits" | "financial",
+    pageSize: CustomerPageSize,
+  ) => void;
   onSecretChange: (section: SensitiveSection, value: string) => void;
   onUnlock: (section: SensitiveSection) => void;
   open: boolean;
   recordCustomer: SchedulerCustomerSummaryDto | null;
   secrets: Record<SensitiveSection, string>;
-  visits: SchedulerCustomerVisitHistoryDto | null;
+  visits: DesignCustomerVisitHistoryDto | null;
   visitPage: number;
+  visitPageSize: CustomerPageSize;
 }) {
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
@@ -1685,7 +2137,10 @@ function CustomerRecordDialog({
                 title="Autorizar expediente"
               />
             ) : (
-              <CustomerProfile detail={detail} />
+              <CustomerProfile
+                canViewCustomerPhone={canViewCustomerPhone}
+                detail={detail}
+              />
             )}
           </section>
 
@@ -1710,6 +2165,8 @@ function CustomerRecordDialog({
               <VisitHistory
                 data={visits}
                 onPageChange={(next) => onPageChange("visits", next)}
+                onPageSizeChange={(next) => onPageSizeChange("visits", next)}
+                pageSize={visitPageSize}
               />
             )}
           </section>
@@ -1740,6 +2197,8 @@ function CustomerRecordDialog({
               <FinancialHistory
                 data={financial}
                 onPageChange={(next) => onPageChange("financial", next)}
+                onPageSizeChange={(next) => onPageSizeChange("financial", next)}
+                pageSize={financialPageSize}
               />
             )}
           </section>
@@ -1748,6 +2207,7 @@ function CustomerRecordDialog({
             <CustomerEngagementPanel
               branchId={branchId}
               customerId={recordCustomer.id}
+              customerName={recordCustomer.displayName}
             />
           ) : null}
         </div>
@@ -1756,7 +2216,13 @@ function CustomerRecordDialog({
   );
 }
 
-function CustomerProfile({ detail }: { detail: SchedulerCustomerDetailDto }) {
+function CustomerProfile({
+  canViewCustomerPhone,
+  detail,
+}: {
+  canViewCustomerPhone: boolean;
+  detail: SchedulerCustomerDetailDto;
+}) {
   return (
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2">
@@ -1774,7 +2240,12 @@ function CustomerProfile({ detail }: { detail: SchedulerCustomerDetailDto }) {
           <p className="mt-2 text-xs uppercase tracking-[0.14em] text-slate-400">
             Teléfono
           </p>
-          <p className="mt-1 font-medium">{detail.phone || "Sin teléfono"}</p>
+          <p className="mt-1 font-medium">
+            <SchedulerProtectedPhone
+              canView={canViewCustomerPhone}
+              phone={detail.phone}
+            />
+          </p>
         </div>
       </div>
       <div className="flex flex-wrap gap-2">
@@ -1845,10 +2316,28 @@ function CustomerProfile({ detail }: { detail: SchedulerCustomerDetailDto }) {
 function VisitHistory({
   data,
   onPageChange,
+  onPageSizeChange,
+  pageSize,
 }: {
-  data: SchedulerCustomerVisitHistoryDto;
+  data: DesignCustomerVisitHistoryDto;
   onPageChange: (page: number) => void;
+  onPageSizeChange: (pageSize: CustomerPageSize) => void;
+  pageSize: CustomerPageSize;
 }) {
+  const totalPages =
+    pageSize === "ALL" ? 1 : Math.max(1, Math.ceil(data.total / pageSize));
+  const from =
+    data.total === 0
+      ? 0
+      : pageSize === "ALL"
+        ? 1
+        : (data.page - 1) * pageSize + 1;
+  const to =
+    data.total === 0
+      ? 0
+      : pageSize === "ALL"
+        ? data.total
+        : Math.min(data.page * pageSize, data.total);
   return (
     <div className="space-y-3">
       {data.items.length ? (
@@ -1867,6 +2356,48 @@ function VisitHistory({
               </div>
               <Badge variant="outline">{visit.status}</Badge>
             </div>
+            {visit.purchase ? (
+              <div className="mt-3 flex items-start gap-2 rounded-lg bg-[#f8f4ef] px-3 py-2 text-xs text-slate-600">
+                <ShoppingBag className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#ad8b67]" />
+                <div className="min-w-0">
+                  <p className="font-semibold text-[#263649]">
+                    {visit.purchase.purchaseKind === "FULL"
+                      ? `Compra liquidada · ${formatMoney(visit.purchase.saleAmount)}`
+                      : visit.purchase.purchaseKind === "LAYAWAY"
+                        ? `Apartado · ${formatMoney(visit.purchase.saleAmount)}`
+                        : "No compró"}
+                  </p>
+                  {visit.purchase.purchaseKind === "LAYAWAY" ? (
+                    <>
+                      <p className="mt-1 tabular-nums text-slate-500">
+                        Abono {formatMoney(visit.purchase.depositAmount)} ·
+                        Saldo {formatMoney(visit.purchase.balanceAmount)}
+                      </p>
+                      {visit.purchase.payments.length ? (
+                        <div className="mt-2 space-y-1 border-t border-[#e4d5c7] pt-2">
+                          {visit.purchase.payments.map((payment) => (
+                            <p
+                              className="flex items-center justify-between gap-3 text-slate-500"
+                              key={payment.id}
+                            >
+                              <span>
+                                {payment.kind === "SETTLEMENT"
+                                  ? "Liquidación"
+                                  : "Abono"}{" "}
+                                · {payment.actorName}
+                              </span>
+                              <span className="font-semibold tabular-nums text-[#263649]">
+                                {formatMoney(payment.amount)}
+                              </span>
+                            </p>
+                          ))}
+                        </div>
+                      ) : null}
+                    </>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
           </article>
         ))
       ) : (
@@ -1874,29 +2405,17 @@ function VisitHistory({
           Sin visitas registradas.
         </p>
       )}
-      <div className="flex items-center justify-between text-xs text-slate-500">
-        <span>
-          Página {data.page} · {data.total} visitas
-        </span>
-        <div className="flex gap-2">
-          <Button
-            disabled={data.page <= 1}
-            onClick={() => onPageChange(data.page - 1)}
-            size="sm"
-            variant="outline"
-          >
-            <ChevronLeft className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            disabled={data.page * data.pageSize >= data.total}
-            onClick={() => onPageChange(data.page + 1)}
-            size="sm"
-            variant="outline"
-          >
-            <ChevronRight className="h-3.5 w-3.5" />
-          </Button>
-        </div>
-      </div>
+      <SchedulerPagination
+        from={from}
+        label="visitas"
+        onPageChange={onPageChange}
+        onPageSizeChange={onPageSizeChange}
+        page={Math.min(data.page, totalPages)}
+        pageSize={pageSize}
+        to={to}
+        total={data.total}
+        totalPages={totalPages}
+      />
     </div>
   );
 }
@@ -1904,10 +2423,28 @@ function VisitHistory({
 function FinancialHistory({
   data,
   onPageChange,
+  onPageSizeChange,
+  pageSize,
 }: {
   data: SchedulerCustomerFinancialHistoryDto;
   onPageChange: (page: number) => void;
+  onPageSizeChange: (pageSize: CustomerPageSize) => void;
+  pageSize: CustomerPageSize;
 }) {
+  const totalPages =
+    pageSize === "ALL" ? 1 : Math.max(1, Math.ceil(data.total / pageSize));
+  const from =
+    data.total === 0
+      ? 0
+      : pageSize === "ALL"
+        ? 1
+        : (data.page - 1) * pageSize + 1;
+  const to =
+    data.total === 0
+      ? 0
+      : pageSize === "ALL"
+        ? data.total
+        : Math.min(data.page * pageSize, data.total);
   return (
     <div className="space-y-3">
       {data.items.length ? (
@@ -1956,29 +2493,17 @@ function FinancialHistory({
           Sin movimientos financieros.
         </p>
       )}
-      <div className="flex items-center justify-between text-xs text-slate-500">
-        <span>
-          Página {data.page} · {data.total} tickets
-        </span>
-        <div className="flex gap-2">
-          <Button
-            disabled={data.page <= 1}
-            onClick={() => onPageChange(data.page - 1)}
-            size="sm"
-            variant="outline"
-          >
-            <ChevronLeft className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            disabled={data.page * data.pageSize >= data.total}
-            onClick={() => onPageChange(data.page + 1)}
-            size="sm"
-            variant="outline"
-          >
-            <ChevronRight className="h-3.5 w-3.5" />
-          </Button>
-        </div>
-      </div>
+      <SchedulerPagination
+        from={from}
+        label="tickets"
+        onPageChange={onPageChange}
+        onPageSizeChange={onPageSizeChange}
+        page={Math.min(data.page, totalPages)}
+        pageSize={pageSize}
+        to={to}
+        total={data.total}
+        totalPages={totalPages}
+      />
     </div>
   );
 }

@@ -3,17 +3,15 @@
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@cosmetics/ui";
+import { Popover, PopoverContent, PopoverTrigger } from "@cosmetics/ui";
 import {
   BarChart3,
   Check,
   ChevronDown,
   FileText,
   Globe2,
+  KeyRound,
+  ListChecks,
   MessageCircle,
   Palette,
   SlidersHorizontal,
@@ -21,18 +19,30 @@ import {
   UsersRound,
   WalletCards,
 } from "lucide-react";
-import {
-  type SchedulerScreenId,
-} from "@/lib/scheduler-access";
+import { type SchedulerScreenId } from "@/lib/scheduler-access";
 import { useSchedulerSession } from "@/lib/session";
 import { clientNavigationItems } from "@/lib/client-navigation";
 
-export type SchedulerNavArea = "agenda" | "clients" | "reports" | "administration" | "settings";
-export type SchedulerReportPage = "summary" | "reservations";
+export type SchedulerNavArea =
+  | "agenda"
+  | "clients"
+  | "reports"
+  | "administration"
+  | "settings"
+  | "movements";
+export type SchedulerReportPage =
+  | "summary"
+  | "reservations"
+  | "sales"
+  | "cabin-sales"
+  | "commissions"
+  | "projections"
+  | "appointment-journal";
 export type AdministrationSectionId =
   | "locals"
   | "professionals"
   | "services"
+  | "smart-pricing"
   | "commissions"
   | "resources"
   | "surveys"
@@ -52,24 +62,81 @@ const administrationGroups: Array<{
   {
     label: "Información básica",
     items: [
-      { id: "locals", label: "Comercios", icon: <Globe2 className="h-4 w-4" /> },
-      { id: "professionals", label: "Especialistas", icon: <UsersRound className="h-4 w-4" /> },
-      { id: "services", label: "Servicios", icon: <Sparkles className="h-4 w-4" /> },
+      {
+        id: "locals",
+        label: "Sucursales y cabinas",
+        icon: <Globe2 className="h-4 w-4" />,
+      },
+      {
+        id: "professionals",
+        label: "Especialistas",
+        icon: <UsersRound className="h-4 w-4" />,
+      },
+      {
+        id: "services",
+        label: "Servicios",
+        icon: <Sparkles className="h-4 w-4" />,
+      },
     ],
   },
   {
     label: "Opciones avanzadas",
     items: [
-      { id: "commissions", label: "Comisiones", icon: <WalletCards className="h-4 w-4" /> },
-      { id: "resources", label: "Recursos", icon: <SlidersHorizontal className="h-4 w-4" /> },
-      { id: "surveys", label: "Encuestas", icon: <FileText className="h-4 w-4" /> },
-      { id: "consents", label: "Consentimientos", icon: <Check className="h-4 w-4" /> },
-      { id: "whatsapp", label: "WhatsApp", icon: <MessageCircle className="h-4 w-4" /> },
-      { id: "gift-cards", label: "Gift cards", icon: <WalletCards className="h-4 w-4" /> },
-      { id: "status-colors", label: "Colores de status", icon: <Palette className="h-4 w-4" /> },
+      {
+        id: "commissions",
+        label: "Comisiones",
+        icon: <WalletCards className="h-4 w-4" />,
+      },
+      {
+        id: "smart-pricing",
+        label: "Precios inteligentes",
+        icon: <Sparkles className="h-4 w-4" />,
+      },
+      {
+        id: "surveys",
+        label: "Encuestas",
+        icon: <FileText className="h-4 w-4" />,
+      },
+      {
+        id: "consents",
+        label: "Consentimientos",
+        icon: <Check className="h-4 w-4" />,
+      },
+      {
+        id: "whatsapp",
+        label: "Notificaciones",
+        icon: <MessageCircle className="h-4 w-4" />,
+      },
+      {
+        id: "gift-cards",
+        label: "Gift cards",
+        icon: <WalletCards className="h-4 w-4" />,
+      },
+      {
+        id: "status-colors",
+        label: "Colores de status",
+        icon: <Palette className="h-4 w-4" />,
+      },
     ],
   },
 ];
+
+const settingsItems = [
+  ["company", "Empresa"],
+  ["website", "Sitio web"],
+  ["agenda", "Agenda"],
+  ["payments", "Pagos Keysar"],
+  ["reminders", "Recordatorios"],
+  ["records", "Fichas médicas"],
+  ["emails", "E-mails"],
+  ["integrations", "Integraciones"],
+  ["notifications", "Notificaciones"],
+  ["clients", "Clientes y preguntas"],
+  ["surveys", "Encuestas"],
+  ["users", "Usuarios"],
+  ["roles", "Roles y accesos"],
+  ["authorizations", "Códigos personales"],
+] as const;
 
 function getAdministrationScreenId(
   section: AdministrationSectionId,
@@ -79,7 +146,9 @@ function getAdministrationScreenId(
 
 function triggerClass(active: boolean, compact: boolean) {
   if (compact) return "scheduler-header-button";
-  return active ? "report-nav-active" : "report-nav-link inline-flex items-center gap-1.5";
+  return active
+    ? "report-nav-active"
+    : "report-nav-link inline-flex items-center gap-1.5";
 }
 
 function moduleLinkClass(active: boolean) {
@@ -97,8 +166,9 @@ export function ReportsNavMenu({
   const { canAccess } = useSchedulerSession();
   const canViewSummary = canAccess("reports.summary");
   const canViewReservations = canAccess("reports.reservations");
+  const canViewSales = canAccess("reports.sales");
 
-  if (!canViewSummary && !canViewReservations) return null;
+  if (!canViewSummary && !canViewReservations && !canViewSales) return null;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -125,7 +195,9 @@ export function ReportsNavMenu({
               className="scheduler-module-menu-trigger"
               type="button"
             >
-              <ChevronDown className={`h-4 w-4 transition-transform ${open ? "rotate-180" : ""}`} />
+              <ChevronDown
+                className={`h-4 w-4 transition-transform ${open ? "rotate-180" : ""}`}
+              />
             </button>
           </PopoverTrigger>
         </div>
@@ -133,27 +205,100 @@ export function ReportsNavMenu({
       <PopoverContent
         align="start"
         sideOffset={10}
-        className="w-64 overflow-hidden rounded-[20px] border-white/10 bg-[#1c2835] p-2 text-white shadow-[0_24px_70px_rgba(7,12,20,0.36)]"
+        className="scheduler-nav-popover w-64 overflow-hidden rounded-[20px] p-2 shadow-[0_24px_70px_rgba(7,12,20,0.36)]"
       >
         {canViewSummary ? (
           <Link
-            className={active === "summary" ? "scheduler-nav-menu-item-active" : "scheduler-nav-menu-item"}
+            className={
+              active === "summary"
+                ? "scheduler-nav-menu-item-active"
+                : "scheduler-nav-menu-item"
+            }
             href="/reportes"
             onClick={() => setOpen(false)}
           >
             <span>Resumen</span>
-            {active === "summary" ? <span className="h-2 w-2 rounded-full bg-[#c3a583]" /> : null}
+            {active === "summary" ? (
+              <span className="h-2 w-2 rounded-full bg-[#c3a583]" />
+            ) : null}
           </Link>
         ) : null}
         {canViewReservations ? (
-          <Link
-            className={active === "reservations" ? "scheduler-nav-menu-item-active" : "scheduler-nav-menu-item"}
-            href="/reportes/reservas"
-            onClick={() => setOpen(false)}
-          >
-            <span>Reporte de reservas</span>
-            {active === "reservations" ? <span className="h-2 w-2 rounded-full bg-[#c3a583]" /> : null}
-          </Link>
+          <>
+            <Link
+              className={
+                active === "reservations"
+                  ? "scheduler-nav-menu-item-active"
+                  : "scheduler-nav-menu-item"
+              }
+              href="/reportes/reservas"
+              onClick={() => setOpen(false)}
+            >
+              <span>Reporte de reservas</span>
+              {active === "reservations" ? (
+                <span className="h-2 w-2 rounded-full bg-[#c3a583]" />
+              ) : null}
+            </Link>
+            <Link
+              className={
+                active === "appointment-journal"
+                  ? "scheduler-nav-menu-item-active"
+                  : "scheduler-nav-menu-item"
+              }
+              href="/reportes/seguimiento-citas"
+              onClick={() => setOpen(false)}
+            >
+              <span>Seguimiento y comentarios</span>
+            </Link>
+          </>
+        ) : null}
+        {canViewSales ? (
+          <>
+            <Link
+              className={
+                active === "sales"
+                  ? "scheduler-nav-menu-item-active"
+                  : "scheduler-nav-menu-item"
+              }
+              href="/reportes/ventas"
+              onClick={() => setOpen(false)}
+            >
+              <span>Ventas y pagos</span>
+            </Link>
+            <Link
+              className={
+                active === "cabin-sales"
+                  ? "scheduler-nav-menu-item-active"
+                  : "scheduler-nav-menu-item"
+              }
+              href="/reportes/compras-cabinas"
+              onClick={() => setOpen(false)}
+            >
+              <span>Compras de agenda o cabinas</span>
+            </Link>
+            <Link
+              className={
+                active === "commissions"
+                  ? "scheduler-nav-menu-item-active"
+                  : "scheduler-nav-menu-item"
+              }
+              href="/reportes/comisiones"
+              onClick={() => setOpen(false)}
+            >
+              <span>Comisiones</span>
+            </Link>
+            <Link
+              className={
+                active === "projections"
+                  ? "scheduler-nav-menu-item-active"
+                  : "scheduler-nav-menu-item"
+              }
+              href="/reportes/proyecciones"
+              onClick={() => setOpen(false)}
+            >
+              <span>Proyecciones</span>
+            </Link>
+          </>
         ) : null}
       </PopoverContent>
     </Popover>
@@ -213,7 +358,9 @@ export function AdministrationNavMenu({
               className="scheduler-module-menu-trigger"
               type="button"
             >
-              <ChevronDown className={`h-4 w-4 transition-transform ${open ? "rotate-180" : ""}`} />
+              <ChevronDown
+                className={`h-4 w-4 transition-transform ${open ? "rotate-180" : ""}`}
+              />
             </button>
           </PopoverTrigger>
         </div>
@@ -221,17 +368,26 @@ export function AdministrationNavMenu({
       <PopoverContent
         align="start"
         sideOffset={10}
-        className="w-[19rem] overflow-hidden rounded-[22px] border-white/10 bg-[#1c2835] p-2 text-white shadow-[0_24px_70px_rgba(7,12,20,0.36)]"
+        className="scheduler-nav-popover w-[19rem] overflow-hidden rounded-[22px] p-2 shadow-[0_24px_70px_rgba(7,12,20,0.36)]"
       >
         {visibleGroups.map((group, groupIndex) => (
-          <div key={group.label} className={groupIndex > 0 ? "mt-2 border-t border-white/10 pt-2" : ""}>
+          <div
+            key={group.label}
+            className={
+              groupIndex > 0 ? "mt-2 border-t border-white/10 pt-2" : ""
+            }
+          >
             <p className="px-3 pb-1.5 pt-1 text-[0.62rem] font-semibold uppercase tracking-[0.16em] text-white/35">
               {group.label}
             </p>
             {group.items.map((item) => (
               <Link
                 key={item.id}
-                className={active === item.id ? "scheduler-nav-menu-item-active" : "scheduler-nav-menu-item"}
+                className={
+                  active === item.id
+                    ? "scheduler-nav-menu-item-active"
+                    : "scheduler-nav-menu-item"
+                }
                 href={`/administracion?section=${item.id}`}
                 onClick={() => {
                   setOpen(false);
@@ -242,7 +398,9 @@ export function AdministrationNavMenu({
                   <span className="text-[#c3a583]">{item.icon}</span>
                   {item.label}
                 </span>
-                {active === item.id ? <span className="h-2 w-2 rounded-full bg-[#c3a583]" /> : null}
+                {active === item.id ? (
+                  <span className="h-2 w-2 rounded-full bg-[#c3a583]" />
+                ) : null}
               </Link>
             ))}
           </div>
@@ -265,23 +423,92 @@ export function ClientsNavMenu() {
         <button
           aria-label="Abrir menú de clientes"
           aria-expanded={open}
-          className={moduleLinkClass(pathname.startsWith("/clientes"))}
+          className={`${moduleLinkClass(pathname.startsWith("/clientes"))} gap-1.5 px-4 py-2.5`}
           type="button"
         >
           Clientes
-          <ChevronDown className={`h-4 w-4 transition-transform ${open ? "rotate-180" : ""}`} />
+          <ChevronDown
+            className={`h-4 w-4 transition-transform ${open ? "rotate-180" : ""}`}
+          />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" sideOffset={10} className="w-64 rounded-[20px] border-white/10 bg-[#1c2835] p-2 text-white">
+      <PopoverContent
+        align="start"
+        sideOffset={10}
+        className="scheduler-nav-popover w-64 rounded-[20px] p-2"
+      >
         {clientNavigationItems.map(({ label, href, icon: Icon }) => (
           <Link
             key={href}
             href={href}
             aria-current={pathname === href ? "page" : undefined}
-            className={pathname === href ? "scheduler-nav-menu-item-active" : "scheduler-nav-menu-item"}
+            className={
+              pathname === href
+                ? "scheduler-nav-menu-item-active"
+                : "scheduler-nav-menu-item"
+            }
             onClick={() => setOpen(false)}
           >
-            <span className="flex items-center gap-3"><Icon className="h-4 w-4 text-[#c3a583]" />{label}</span>
+            <span className="flex items-center gap-3">
+              <Icon className="h-4 w-4 text-[#c3a583]" />
+              {label}
+            </span>
+          </Link>
+        ))}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+export function SettingsNavMenu() {
+  const [open, setOpen] = useState(false);
+  const pathname = usePathname();
+  const { bootstrap } = useSchedulerSession();
+  const visibleItems = settingsItems.filter(([section]) =>
+    ["users", "roles", "authorizations"].includes(section)
+      ? bootstrap?.canManageAccess
+      : bootstrap?.permissions.some(
+          (permission) =>
+            permission.screenKey === `scheduler/settings/${section}`,
+        ),
+  );
+
+  if (visibleItems.length === 0) return null;
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          aria-expanded={open}
+          className={`${moduleLinkClass(pathname === "/configuraciones")} gap-1.5 px-4 py-2.5`}
+          type="button"
+        >
+          Configuraciones
+          <ChevronDown
+            className={`h-4 w-4 transition-transform ${open ? "rotate-180" : ""}`}
+          />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        sideOffset={10}
+        className="scheduler-nav-popover max-h-[min(70vh,34rem)] w-72 overflow-y-auto rounded-[20px] p-2"
+      >
+        {visibleItems.map(([section, label]) => (
+          <Link
+            key={section}
+            className="scheduler-nav-menu-item"
+            href={`/configuraciones?section=${section}`}
+            onClick={() => setOpen(false)}
+          >
+            <span className="flex items-center gap-3">
+              {["users", "roles", "authorizations"].includes(section) ? (
+                <KeyRound className="h-4 w-4 text-[#c3a583]" />
+              ) : (
+                <SlidersHorizontal className="h-4 w-4 text-[#c3a583]" />
+              )}
+              {label}
+            </span>
           </Link>
         ))}
       </PopoverContent>
@@ -302,18 +529,38 @@ export function SchedulerPrimaryNav({
 }) {
   const { canAccess } = useSchedulerSession();
   return (
-    <nav className="hidden items-center gap-1 xl:flex">
+    <nav
+      aria-label="Navegación principal"
+      className="flex min-w-max items-center gap-1"
+    >
       {canAccess("agenda") ? (
-        <Link className={activeArea === "agenda" ? "report-nav-active" : "report-nav-link"} href="/">
+        <Link
+          className={
+            activeArea === "agenda" ? "report-nav-active" : "report-nav-link"
+          }
+          href="/"
+        >
           Agenda
         </Link>
       ) : null}
       <ClientsNavMenu />
-      <ReportsNavMenu active={activeArea === "reports" ? activeReport : undefined} />
+      <ReportsNavMenu
+        active={activeArea === "reports" ? activeReport : undefined}
+      />
       <AdministrationNavMenu
         active={activeArea === "administration" ? activeAdmin : undefined}
         onSelect={onAdministrationSelect}
       />
+      <SettingsNavMenu />
+      {canAccess("reports.summary") ? (
+        <Link
+          className={`${activeArea === "movements" ? "scheduler-module-link-active" : "scheduler-module-link"} gap-2 px-4 py-2.5`}
+          href="/movimientos"
+        >
+          <ListChecks className="h-4 w-4" />
+          Movimientos
+        </Link>
+      ) : null}
     </nav>
   );
 }

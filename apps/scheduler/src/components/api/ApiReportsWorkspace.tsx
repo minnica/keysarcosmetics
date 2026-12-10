@@ -10,6 +10,10 @@ import type {
 } from "@cosmetics/types";
 import { toast } from "@cosmetics/ui";
 import { RestoredReportsWorkspace } from "@/components/reports/RestoredReportsWorkspace";
+import { CabinSalesReportWorkspace } from "@/components/reports/CabinSalesReportWorkspace";
+import { SalesProjectionsWorkspace } from "@/components/reports/SalesProjectionsWorkspace";
+import { AppointmentJournalReportWorkspace } from "@/components/reports/AppointmentJournalReportWorkspace";
+import { CommissionReportWorkspace } from "@/components/reports/CommissionReportWorkspace";
 import { schedulerApi } from "@/lib/api";
 import {
   exportSchedulerReport,
@@ -23,6 +27,7 @@ import {
 } from "@/lib/scheduler-report-presentation";
 import { useSchedulerSession } from "@/lib/session";
 import { useSchedulerQuery } from "./ApiState";
+import { schedulerDesignProposals } from "@scheduler/design-proposals";
 
 function dateInput(offsetDays = 0) {
   const date = new Date();
@@ -58,6 +63,98 @@ async function completeReport(
 }
 
 export function ApiReportsWorkspace({
+  view = "summary",
+  fixedBranchId,
+}: {
+  view?:
+    | SchedulerReportView
+    | "cabin-sales"
+    | "projections"
+    | "appointment-journal"
+    | "commissions";
+  fixedBranchId?: string;
+}) {
+  if (view === "cabin-sales") {
+    return schedulerDesignProposals.available ? (
+      <DesignCabinSalesReports {...(fixedBranchId ? { fixedBranchId } : {})} />
+    ) : (
+      <CanonicalReportsWorkspace
+        view="sales"
+        {...(fixedBranchId ? { fixedBranchId } : {})}
+      />
+    );
+  }
+  if (view === "projections") {
+    return schedulerDesignProposals.available ? (
+      <DesignSalesProjections />
+    ) : (
+      <CanonicalReportsWorkspace view="sales" />
+    );
+  }
+  if (view === "appointment-journal") {
+    return schedulerDesignProposals.available ? (
+      <DesignAppointmentJournalReport />
+    ) : (
+      <CanonicalReportsWorkspace view="history" />
+    );
+  }
+  if (view === "commissions") {
+    return schedulerDesignProposals.available ? (
+      <CommissionReportWorkspace />
+    ) : (
+      <CanonicalReportsWorkspace view="sales" />
+    );
+  }
+  return (
+    <CanonicalReportsWorkspace
+      view={view}
+      {...(fixedBranchId ? { fixedBranchId } : {})}
+    />
+  );
+}
+
+function DesignAppointmentJournalReport() {
+  const { bootstrap, canAccess } = useSchedulerSession();
+  return (
+    <AppointmentJournalReportWorkspace
+      branches={bootstrap?.authorizedBranches ?? []}
+      userName={bootstrap?.user.name ?? "Keysar"}
+      canExport={canAccess("reports.reservations", "EXPORT")}
+    />
+  );
+}
+
+function DesignSalesProjections() {
+  const { bootstrap, canAccess } = useSchedulerSession();
+  return (
+    <SalesProjectionsWorkspace
+      branches={bootstrap?.authorizedBranches ?? []}
+      userName={bootstrap?.user.name ?? "Keysar"}
+      canExport={canAccess("reports.sales", "EXPORT")}
+    />
+  );
+}
+
+function DesignCabinSalesReports({
+  fixedBranchId,
+}: {
+  fixedBranchId?: string;
+}) {
+  const { bootstrap, canAccess } = useSchedulerSession();
+  const fixedBranch = bootstrap?.authorizedBranches.find(
+    (branch) => branch.id === fixedBranchId,
+  );
+  return (
+    <CabinSalesReportWorkspace
+      branches={bootstrap?.authorizedBranches ?? []}
+      {...(fixedBranch ? { fixedBranch } : {})}
+      userName={bootstrap?.user.name ?? "Keysar"}
+      canExport={canAccess("reports.sales", "EXPORT")}
+    />
+  );
+}
+
+function CanonicalReportsWorkspace({
   view = "summary",
   fixedBranchId,
 }: {

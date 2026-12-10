@@ -307,7 +307,7 @@ function templateDto(row: {
   id: string;
   commerceId: string;
   name: string;
-  channel: "WHATSAPP" | "EMAIL" | "SMS";
+  channel: "WHATSAPP" | "EMAIL" | "SMS" | "IN_APP";
   active: boolean;
   currentVersion: number;
   actualizadoEn: Date;

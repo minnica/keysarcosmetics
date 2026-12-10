@@ -14,6 +14,7 @@ const administrationSections: Record<string, SchedulerScreenId> = {
   locals: "administration.locals",
   professionals: "administration.professionals",
   services: "administration.services",
+  "smart-pricing": "administration.smart-pricing",
   commissions: "administration.commissions",
   resources: "administration.resources",
   surveys: "administration.surveys",
@@ -42,7 +43,7 @@ function getRequiredScreen(
   pathname: string,
   section: string | null,
 ): SchedulerScreenKey | null {
-  if (pathname === "/clientes") {
+  if (pathname === "/clientes" || pathname === "/clientes/recuperacion") {
     return schedulerScreenKeyById.clients;
   }
   if (pathname.startsWith("/clientes/")) {
@@ -54,15 +55,24 @@ function getRequiredScreen(
     ];
   }
   if (pathname.startsWith("/configuraciones")) {
-    if (section === "authorizations") return null;
+    if (["users", "roles", "authorizations"].includes(section ?? ""))
+      return null;
     return (
       settingsSections[section ?? "company"] ?? "scheduler/settings/company"
     );
   }
-  if (pathname.startsWith("/reportes/ventas")) {
+  if (
+    pathname.startsWith("/reportes/ventas") ||
+    pathname.startsWith("/reportes/compras-cabinas") ||
+    pathname.startsWith("/reportes/comisiones") ||
+    pathname.startsWith("/reportes/proyecciones")
+  ) {
     return schedulerScreenKeyById["reports.sales"];
   }
   if (pathname.startsWith("/reportes/reservas")) {
+    return schedulerScreenKeyById["reports.reservations"];
+  }
+  if (pathname.startsWith("/reportes/seguimiento-citas")) {
     return schedulerScreenKeyById["reports.reservations"];
   }
   if (pathname.startsWith("/reportes"))

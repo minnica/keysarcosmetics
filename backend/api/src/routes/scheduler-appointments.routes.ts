@@ -1,3 +1,4 @@
+import { scheduleRuleMessages } from "../services/scheduler-notification-rules";
 import { Prisma, type SchedulerAppointmentStatus } from "@prisma/client";
 import {
   SCHEDULER_APPOINTMENT_STATUSES,
@@ -44,6 +45,58 @@ import {
 import { propagateSchedulerAppointmentStatusToPos } from "../services/scheduler-pos-events";
 import { refreshSchedulerAppointmentReminders } from "../services/scheduler-engagement";
 
+import {
+  applyCapture,
+  captureSchema,
+  type Capture,
+} from "../services/scheduler-workspace-visits";
+import { authorizeMutation } from "../services/scheduler-workspace-access";
+import {
+  WorkspaceError,
+  insist,
+  type Operation,
+} from "../services/scheduler-workspace";
+import { insertJournal } from "./scheduler-workspace.routes";
+import type { DesignOperationPurpose } from "@cosmetics/types";
+
+const token = z.string().length(64).optional();
+const cancelJournal = z
+  .object({
+    comment: z.string().trim().min(3).max(4000),
+    tentativeDate: z.string().date().optional(),
+  })
+  .strict();
+function operationContext(
+  req: Request,
+  tx: Prisma.TransactionClient,
+): Operation {
+  return { req, tx, access: req.schedulerAccess! };
+}
+async function authorizeWrite(
+  ctx: Operation,
+  inputToken: string | undefined,
+  purpose: DesignOperationPurpose,
+  targetId: string,
+  branchId: string,
+  scopeKey?: string,
+  required = false,
+) {
+  const configured = process.env["SCHEDULER_PO_ENABLED"];
+  const enabled =
+    configured === undefined
+      ? process.env["NODE_ENV"] === "production"
+      : configured === "true";
+  if (!inputToken && !required && !enabled) return null;
+  return authorizeMutation(
+    ctx,
+    inputToken,
+    purpose,
+    targetId,
+    branchId,
+    scopeKey,
+    purpose.startsWith("SCHEDULE_BLOCK") ? "SCHEDULE_BLOCK" : "APPOINTMENT",
+  );
+}
 const router: ExpressRouter = Router();
 const identifier = z.string().trim().min(1).max(191);
 const uuid = z.string().uuid();
@@ -67,6 +120,8 @@ const overrideSchema = z
   .strict();
 const createSchema = z
   .object({
+    capture: captureSchema.optional(),
+    authorizationToken: token,
     branchId: identifier,
     customerId: identifier,
     startsAt: instant,
@@ -81,6 +136,7 @@ const updateSchema = createSchema.extend({
 });
 const moveSchema = z
   .object({
+    authorizationToken: token,
     startsAt: instant,
     expectedVersion: z.number().int().positive(),
     services: z.array(serviceWriteSchema).min(1).max(20).optional(),
@@ -89,6 +145,8 @@ const moveSchema = z
   .strict();
 const statusSchema = z
   .object({
+    authorizationToken: token,
+    capture: captureSchema.optional(),
     status: z.enum(SCHEDULER_APPOINTMENT_STATUSES),
     expectedVersion: z.number().int().positive(),
     reason: z.string().trim().max(500).nullable().optional(),
@@ -96,12 +154,15 @@ const statusSchema = z
   .strict();
 const cancelSchema = z
   .object({
+    authorizationToken: token,
+    journal: cancelJournal.optional(),
     expectedVersion: z.number().int().positive(),
     reason: z.string().trim().min(3).max(500),
   })
   .strict();
 const blockBaseSchema = z
   .object({
+    authorizationToken: token,
     branchId: identifier,
     professionalProfileId: identifier.nullable().optional(),
     resourceId: identifier.nullable().optional(),
@@ -123,7 +184,7 @@ const validateBlockOwners = (
   }
 };
 
-const appointmentInclude = {
+export const appointmentInclude = {
   branchProfile: {
     include: { branch: { select: { id: true, nombre: true } } },
   },
@@ -144,7 +205,9 @@ type AppointmentPayload = Prisma.SchedulerAppointmentGetPayload<{
 }>;
 type Tx = Prisma.TransactionClient;
 
-function appointmentDto(row: AppointmentPayload): SchedulerAppointmentDto {
+export function appointmentDto(
+  row: AppointmentPayload,
+): SchedulerAppointmentDto {
   return {
     id: row.id,
     branchId: row.branchProfile.branch.id,
@@ -198,7 +261,7 @@ function appointmentDto(row: AppointmentPayload): SchedulerAppointmentDto {
       toStatus: history.toStatus,
       reason: history.reason,
       version: history.version,
-      actorUserId: history.actorUserId,
+      actorUserId: history.actorUserId ?? history.actorCustomerId ?? "SYSTEM",
       createdAt: history.creadoEn.toISOString(),
     })),
     createdAt: row.creadoEn.toISOString(),
@@ -287,7 +350,7 @@ export async function resolveBranchProfile(tx: Tx, branchId: string, at: Date) {
   });
   if (
     !profile ||
-    !profile.branch.activa ||
+    (!profile.branch.activa && !profile.standalone) ||
     !profile.bookingEnabled ||
     !activeAt(profile, at) ||
     !activeAt(profile.commerce, at)
@@ -312,7 +375,7 @@ async function resolveBranchProfileForDate(
   });
   if (
     !profile ||
-    !profile.branch.activa ||
+    (!profile.branch.activa && !profile.standalone) ||
     !profile.bookingEnabled ||
     !profile.active ||
     !profile.commerce.active
@@ -341,6 +404,7 @@ async function resolveBranchProfileForDate(
 }
 
 export async function materializeServices(input: {
+  cabin?: { id: string; specialists: string[] };
   tx: Tx;
   branchProfileId: string;
   appointmentStartsAt: Date;
@@ -355,6 +419,17 @@ export async function materializeServices(input: {
       "Cada servicio sólo puede aparecer una vez por cita",
     );
   }
+  const cabin = input.cabin
+    ? await input.tx.schedulerResource.findFirst({
+        where: {
+          id: input.cabin.id,
+          branchProfileId: input.branchProfileId,
+          active: true,
+          kind: "ROOM",
+        },
+      })
+    : null;
+  if (input.cabin) insist(cabin, 409, "La cabina ya no está disponible.");
   const profiles = await input.tx.schedulerServiceProfile.findMany({
     where: { id: { in: serviceIds } },
     include: {
@@ -402,8 +477,12 @@ export async function materializeServices(input: {
         { serviceProfileId: requested.serviceProfileId },
       );
     }
-    const professionalIds = uniqueIds(requested.professionalProfileIds);
-    if (professionalIds.length !== requested.professionalProfileIds.length) {
+    const selectedProfessionals =
+      input.cabin && result.length === 0
+        ? input.cabin.specialists
+        : requested.professionalProfileIds;
+    const professionalIds = uniqueIds(selectedProfessionals);
+    if (professionalIds.length !== selectedProfessionals.length) {
       throw new SchedulerAppointmentError(
         "Un especialista no puede repetirse dentro del servicio",
       );
@@ -448,7 +527,9 @@ export async function materializeServices(input: {
       .map((requirement) => requirement.resourceId)
       .sort();
     if (requested.resourceIds) {
-      const supplied = uniqueIds(requested.resourceIds).sort();
+      const supplied = uniqueIds(requested.resourceIds)
+        .filter((id) => id !== cabin?.id || requiredResourceIds.includes(id))
+        .sort();
       if (
         supplied.length !== requiredResourceIds.length ||
         supplied.some(
@@ -484,6 +565,21 @@ export async function materializeServices(input: {
         exclusive: requirement.exclusive || requirement.resource.exclusive,
       };
     });
+    if (cabin) {
+      insist(activeAt(cabin, startsAt), 409, "La cabina no está vigente.");
+      const allocation = resources.find((r) => r.id === cabin.id);
+      if (allocation) {
+        allocation.exclusive = true;
+        allocation.units = cabin.capacity;
+      } else
+        resources.push({
+          id: cabin.id,
+          name: cabin.name,
+          units: cabin.capacity,
+          capacity: cabin.capacity,
+          exclusive: true,
+        });
+    }
     const capacityUnits = requested.capacityUnits ?? 1;
     if (profile.mode === "INDIVIDUAL" && capacityUnits !== 1) {
       throw new SchedulerAppointmentError(
@@ -1214,6 +1310,10 @@ async function withSerializableRetry<T>(
 }
 
 function sendError(res: Response, error: unknown) {
+  if (error instanceof WorkspaceError) {
+    res.status(error.status).json({ success: false, message: error.message });
+    return;
+  }
   if (error instanceof SchedulerAppointmentError) {
     res.status(error.status).json({
       success: false,
@@ -1316,6 +1416,201 @@ async function validateBlockOwner(input: {
   }
 }
 
+export async function schedulerAvailability(
+  filters: {
+    branchId: string;
+    serviceProfileId: string;
+    date: string;
+    professionalProfileId?: string;
+    resourceId?: string;
+  },
+  ownEmployee: string | null,
+  onlineOnly = false,
+): Promise<SchedulerAvailabilityDto> {
+  const { profile, range } = await resolveBranchProfileForDate(
+    prisma,
+    filters.branchId,
+    filters.date,
+  );
+  const serviceProfile = await prisma.schedulerServiceProfile.findUnique({
+    where: { id: filters.serviceProfileId },
+    include: {
+      professionalAssignments: {
+        where: { branchProfileId: profile.id, active: true },
+        include: { professionalProfile: { include: { employee: true } } },
+      },
+    },
+  });
+  if (!serviceProfile)
+    throw new SchedulerAppointmentError("Servicio no encontrado", 404);
+  if (onlineOnly && (!serviceProfile.active || !serviceProfile.acceptsOnline))
+    throw new SchedulerAppointmentError(
+      "Servicio no disponible en el portal",
+      404,
+    );
+  let candidates = serviceProfile.professionalAssignments.filter(
+    (a) => !onlineOnly || a.professionalProfile.acceptsOnline,
+  );
+  if (filters.professionalProfileId) {
+    candidates = candidates.filter(
+      (item) => item.professionalProfileId === filters.professionalProfileId,
+    );
+  }
+  if (ownEmployee) {
+    candidates = candidates.filter(
+      (item) => item.professionalProfile.employeeId === ownEmployee,
+    );
+  }
+  const templateStart = schedulerLocalMinuteToUtc(
+    filters.date,
+    720,
+    profile.timezone,
+  );
+  const templates: Array<{
+    assignment: (typeof candidates)[number];
+    service: MaterializedService;
+  }> = [];
+  for (const assignment of candidates) {
+    try {
+      const [service] = await materializeServices({
+        tx: prisma,
+        branchProfileId: profile.id,
+        appointmentStartsAt: templateStart,
+        services: [
+          {
+            serviceProfileId: filters.serviceProfileId,
+            professionalProfileIds: [assignment.professionalProfileId],
+          },
+        ],
+        selfProfessionalEmployeeId: ownEmployee,
+      });
+      if (
+        service &&
+        (!filters.resourceId ||
+          service.resources.some(
+            (resource) => resource.id === filters.resourceId,
+          ))
+      ) {
+        templates.push({ assignment, service });
+      }
+    } catch (error) {
+      if (!(error instanceof SchedulerAppointmentError)) throw error;
+    }
+  }
+  const constraints = await loadScheduleConstraints({
+    tx: prisma,
+    branchProfileId: profile.id,
+    localDate: filters.date,
+    earliest: range.start,
+    latest: range.end,
+    professionalIds: templates.map(
+      ({ assignment }) => assignment.professionalProfileId,
+    ),
+    resourceIds: uniqueIds(
+      templates.flatMap(({ service }) =>
+        service.resources.map((resource) => resource.id),
+      ),
+    ),
+    serviceIds: uniqueIds(
+      templates.map(({ service }) => service.serviceProfileId),
+    ),
+  });
+  const slots: SchedulerAvailabilityDto["slots"] = [];
+  for (const { assignment, service: template } of templates) {
+    for (let minute = 0; minute < 1440; minute += SCHEDULER_SLOT_MINUTES) {
+      const startsAt = schedulerLocalMinuteToUtc(
+        filters.date,
+        minute,
+        profile.timezone,
+      );
+      if (startsAt < range.start || startsAt >= range.end) continue;
+      try {
+        const delta = startsAt.getTime() - template.startsAt.getTime();
+        const service: MaterializedService = {
+          ...template,
+          startsAt,
+          endsAt: new Date(template.endsAt.getTime() + delta),
+          occupiesFrom: new Date(template.occupiesFrom.getTime() + delta),
+          occupiesUntil: new Date(template.occupiesUntil.getTime() + delta),
+        };
+        assertScheduleWithConstraints({
+          timezone: profile.timezone,
+          services: [service],
+          constraints,
+          allowOverride: false,
+        });
+        const usedCapacity = constraints.existing
+          .filter(
+            (existing) =>
+              existing.serviceProfileId === service.serviceProfileId &&
+              existing.startsAt.getTime() === service.startsAt.getTime() &&
+              existing.endsAt.getTime() === service.endsAt.getTime() &&
+              existing.participants.some(
+                (participant) =>
+                  participant.professionalProfileId ===
+                  assignment.professionalProfileId,
+              ),
+          )
+          .reduce((total, existing) => total + existing.capacityUnits, 0);
+        const resourceCapacity = service.resources.map((resource) => {
+          const allocations = constraints.existing
+            .filter((existing) =>
+              schedulerIntervalsOverlap(
+                service.occupiesFrom,
+                service.occupiesUntil,
+                existing.occupiesFrom,
+                existing.occupiesUntil,
+              ),
+            )
+            .flatMap((existing) =>
+              existing.resources.filter(
+                (allocation) => allocation.resourceId === resource.id,
+              ),
+            );
+          if (
+            resource.exclusive ||
+            allocations.some((allocation) => allocation.exclusiveSnapshot)
+          ) {
+            return allocations.length === 0 ? 1 : 0;
+          }
+          const usedUnits = allocations.reduce(
+            (total, allocation) => total + allocation.units,
+            0,
+          );
+          return Math.floor(
+            Math.max(0, resource.capacity - usedUnits) / resource.units,
+          );
+        });
+        slots.push({
+          startsAt: service.startsAt.toISOString(),
+          endsAt: service.endsAt.toISOString(),
+          professionalProfileId: assignment.professionalProfileId,
+          professionalName:
+            assignment.professionalProfile.employee.nombreCompleto,
+          resourceIds: service.resources.map((resource) => resource.id),
+          remainingCapacity: Math.min(
+            service.serviceCapacity - usedCapacity,
+            ...(resourceCapacity.length > 0
+              ? resourceCapacity
+              : [Number.POSITIVE_INFINITY]),
+          ),
+        });
+      } catch (error) {
+        if (!(error instanceof SchedulerAppointmentError)) throw error;
+      }
+    }
+  }
+  const data: SchedulerAvailabilityDto = {
+    branchId: filters.branchId,
+    serviceProfileId: filters.serviceProfileId,
+    date: filters.date,
+    timezone: profile.timezone,
+    intervalMinutes: 15,
+    slots,
+  };
+  return data;
+}
+
 router.get(
   "/availability",
   requireSchedulerCapability("scheduler/agenda", "READ"),
@@ -1330,197 +1625,21 @@ router.get(
       })
       .safeParse(req.query);
     if (!parsed.success) {
-      res
-        .status(400)
-        .json({
-          success: false,
-          message: "Filtros de disponibilidad inválidos",
-          data: parsed.error.flatten().fieldErrors,
-        });
+      res.status(400).json({
+        success: false,
+        message: "Filtros de disponibilidad inválidos",
+        data: parsed.error.flatten().fieldErrors,
+      });
       return;
     }
     try {
       requireBranch(req, parsed.data.branchId);
-      const { profile, range } = await resolveBranchProfileForDate(
-        prisma,
-        parsed.data.branchId,
-        parsed.data.date,
+      const data = await schedulerAvailability(
+        parsed.data,
+        req.schedulerAccess!.selfProfessionalOnly
+          ? (req.schedulerAccess!.professionalEmployeeId ?? "__none__")
+          : null,
       );
-      const serviceProfile = await prisma.schedulerServiceProfile.findUnique({
-        where: { id: parsed.data.serviceProfileId },
-        include: {
-          professionalAssignments: {
-            where: { branchProfileId: profile.id, active: true },
-            include: { professionalProfile: { include: { employee: true } } },
-          },
-        },
-      });
-      if (!serviceProfile)
-        throw new SchedulerAppointmentError("Servicio no encontrado", 404);
-      let candidates = serviceProfile.professionalAssignments;
-      if (parsed.data.professionalProfileId) {
-        candidates = candidates.filter(
-          (item) =>
-            item.professionalProfileId === parsed.data.professionalProfileId,
-        );
-      }
-      if (req.schedulerAccess!.selfProfessionalOnly) {
-        candidates = candidates.filter(
-          (item) =>
-            item.professionalProfile.employeeId ===
-            req.schedulerAccess!.professionalEmployeeId,
-        );
-      }
-      const templateStart = schedulerLocalMinuteToUtc(
-        parsed.data.date,
-        720,
-        profile.timezone,
-      );
-      const templates: Array<{
-        assignment: (typeof candidates)[number];
-        service: MaterializedService;
-      }> = [];
-      for (const assignment of candidates) {
-        try {
-          const [service] = await materializeServices({
-            tx: prisma,
-            branchProfileId: profile.id,
-            appointmentStartsAt: templateStart,
-            services: [
-              {
-                serviceProfileId: parsed.data.serviceProfileId,
-                professionalProfileIds: [assignment.professionalProfileId],
-              },
-            ],
-            selfProfessionalEmployeeId: req.schedulerAccess!
-              .selfProfessionalOnly
-              ? req.schedulerAccess!.professionalEmployeeId
-              : null,
-          });
-          if (
-            service &&
-            (!parsed.data.resourceId ||
-              service.resources.some(
-                (resource) => resource.id === parsed.data.resourceId,
-              ))
-          ) {
-            templates.push({ assignment, service });
-          }
-        } catch (error) {
-          if (!(error instanceof SchedulerAppointmentError)) throw error;
-        }
-      }
-      const constraints = await loadScheduleConstraints({
-        tx: prisma,
-        branchProfileId: profile.id,
-        localDate: parsed.data.date,
-        earliest: range.start,
-        latest: range.end,
-        professionalIds: templates.map(
-          ({ assignment }) => assignment.professionalProfileId,
-        ),
-        resourceIds: uniqueIds(
-          templates.flatMap(({ service }) =>
-            service.resources.map((resource) => resource.id),
-          ),
-        ),
-        serviceIds: uniqueIds(
-          templates.map(({ service }) => service.serviceProfileId),
-        ),
-      });
-      const slots: SchedulerAvailabilityDto["slots"] = [];
-      for (const { assignment, service: template } of templates) {
-        for (let minute = 0; minute < 1440; minute += SCHEDULER_SLOT_MINUTES) {
-          const startsAt = schedulerLocalMinuteToUtc(
-            parsed.data.date,
-            minute,
-            profile.timezone,
-          );
-          if (startsAt < range.start || startsAt >= range.end) continue;
-          try {
-            const delta = startsAt.getTime() - template.startsAt.getTime();
-            const service: MaterializedService = {
-              ...template,
-              startsAt,
-              endsAt: new Date(template.endsAt.getTime() + delta),
-              occupiesFrom: new Date(template.occupiesFrom.getTime() + delta),
-              occupiesUntil: new Date(template.occupiesUntil.getTime() + delta),
-            };
-            assertScheduleWithConstraints({
-              timezone: profile.timezone,
-              services: [service],
-              constraints,
-              allowOverride: false,
-            });
-            const usedCapacity = constraints.existing
-              .filter(
-                (existing) =>
-                  existing.serviceProfileId === service.serviceProfileId &&
-                  existing.startsAt.getTime() === service.startsAt.getTime() &&
-                  existing.endsAt.getTime() === service.endsAt.getTime() &&
-                  existing.participants.some(
-                    (participant) =>
-                      participant.professionalProfileId ===
-                      assignment.professionalProfileId,
-                  ),
-              )
-              .reduce((total, existing) => total + existing.capacityUnits, 0);
-            const resourceCapacity = service.resources.map((resource) => {
-              const allocations = constraints.existing
-                .filter((existing) =>
-                  schedulerIntervalsOverlap(
-                    service.occupiesFrom,
-                    service.occupiesUntil,
-                    existing.occupiesFrom,
-                    existing.occupiesUntil,
-                  ),
-                )
-                .flatMap((existing) =>
-                  existing.resources.filter(
-                    (allocation) => allocation.resourceId === resource.id,
-                  ),
-                );
-              if (
-                resource.exclusive ||
-                allocations.some((allocation) => allocation.exclusiveSnapshot)
-              ) {
-                return allocations.length === 0 ? 1 : 0;
-              }
-              const usedUnits = allocations.reduce(
-                (total, allocation) => total + allocation.units,
-                0,
-              );
-              return Math.floor(
-                Math.max(0, resource.capacity - usedUnits) / resource.units,
-              );
-            });
-            slots.push({
-              startsAt: service.startsAt.toISOString(),
-              endsAt: service.endsAt.toISOString(),
-              professionalProfileId: assignment.professionalProfileId,
-              professionalName:
-                assignment.professionalProfile.employee.nombreCompleto,
-              resourceIds: service.resources.map((resource) => resource.id),
-              remainingCapacity: Math.min(
-                service.serviceCapacity - usedCapacity,
-                ...(resourceCapacity.length > 0
-                  ? resourceCapacity
-                  : [Number.POSITIVE_INFINITY]),
-              ),
-            });
-          } catch (error) {
-            if (!(error instanceof SchedulerAppointmentError)) throw error;
-          }
-        }
-      }
-      const data: SchedulerAvailabilityDto = {
-        branchId: parsed.data.branchId,
-        serviceProfileId: parsed.data.serviceProfileId,
-        date: parsed.data.date,
-        timezone: profile.timezone,
-        intervalMinutes: 15,
-        slots,
-      };
       res.json({ success: true, message: "OK", data });
     } catch (error) {
       sendError(res, error);
@@ -1778,6 +1897,14 @@ router.post(
               branchProfileId: branch.id,
               appointmentStartsAt: startsAt,
               services: parsed.data.services,
+              cabin: parsed.data.capture
+                ? {
+                    id: parsed.data.capture.visit.cabinResourceId,
+                    specialists: parsed.data.capture.visit.visitors.map(
+                      (v) => v.specialistProfileId,
+                    ),
+                  }
+                : undefined,
               selfProfessionalEmployeeId: req.schedulerAccess!
                 .selfProfessionalOnly
                 ? req.schedulerAccess!.professionalEmployeeId
@@ -1813,7 +1940,19 @@ router.post(
                 updatedByUserId: req.schedulerAccess!.userId,
               },
             });
+            const ctx = operationContext(req, tx);
+            await authorizeWrite(
+              ctx,
+              parsed.data.authorizationToken,
+              "APPOINTMENT_CREATE",
+              row.id,
+              parsed.data.branchId,
+              undefined,
+              !!parsed.data.capture,
+            );
             await replaceAppointmentServices(tx, row.id, services);
+            if (parsed.data.capture)
+              await applyCapture(ctx, row.id, parsed.data.capture);
             await tx.schedulerAppointmentStateHistory.create({
               data: {
                 appointmentId: row.id,
@@ -1859,6 +1998,7 @@ router.post(
                 ...schedulerRequestAuditContext(req),
               },
             });
+            await scheduleRuleMessages(tx, row.id, "APPOINTMENT_CREATED");
             return response;
           },
           { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
@@ -1875,6 +2015,7 @@ async function updateSchedule(
   req: Request,
   appointmentId: string,
   body: z.infer<typeof updateSchema>,
+  moving = false,
 ) {
   requireBranch(req, body.branchId);
   return withSerializableRetry(() =>
@@ -1920,9 +2061,14 @@ async function updateSchedule(
             { currentVersion: current.version },
           );
         }
-        if (!["PENDING", "RESERVED", "CONFIRMED"].includes(current.status)) {
+        if (
+          !(
+            ["PENDING", "RESERVED", "CONFIRMED"].includes(current.status) ||
+            (moving && current.status === "WAITING")
+          )
+        ) {
           throw new SchedulerAppointmentError(
-            "Sólo una cita pendiente, reservada o confirmada puede reprogramarse",
+            "El estado de esta cita no permite reprogramarla",
             409,
             "INVALID_STATUS_TRANSITION",
           );
@@ -1947,8 +2093,58 @@ async function updateSchedule(
             "Cliente no encontrado o inactivo",
             404,
           );
+        const previousVisit = await tx.schedulerVisit.findUnique({
+          where: { appointmentId: current.id },
+          include: { attendees: { orderBy: { sequence: "asc" } } },
+        });
+        const selected = body.capture?.visit;
+        let cabin = selected
+          ? {
+              id: selected.cabinResourceId,
+              specialists: selected.visitors.map((v) => v.specialistProfileId),
+            }
+          : undefined;
+        if (!selected && previousVisit?.cabinResourceId) {
+          insist(
+            !previousVisit.attendees.some(
+              (v) =>
+                v.attendance !== "PENDING" || v.ticketId || v.standaloneSale,
+            ),
+            409,
+            "Una visita con llegada o compra ya no puede moverse.",
+          );
+          const requestedRooms = await tx.schedulerResource.findMany({
+            where: {
+              id: { in: body.services[0]?.resourceIds ?? [] },
+              kind: "ROOM",
+              branchProfileId: branch.id,
+            },
+            select: { id: true, capacity: true },
+          });
+          const room =
+            requestedRooms.find(
+              (r) => r.id !== previousVisit.cabinResourceId,
+            ) ?? requestedRooms[0];
+          if (room)
+            insist(
+              room.capacity === previousVisit.attendees.length,
+              409,
+              "La cabina destino requiere otra cantidad de visitantes.",
+            );
+          const specialists = body.services[0]?.professionalProfileIds ?? [];
+          insist(
+            specialists.length === previousVisit.attendees.length,
+            409,
+            "Revisa las asignaciones individuales antes de mover la cita.",
+          );
+          cabin = {
+            id: room?.id ?? previousVisit.cabinResourceId,
+            specialists,
+          };
+        }
         const services = await materializeServices({
           tx,
+          cabin,
           branchProfileId: branch.id,
           appointmentStartsAt: startsAt,
           services: body.services,
@@ -1966,6 +2162,16 @@ async function updateSchedule(
           excludeAppointmentId: current.id,
           allowOverride: Boolean(body.override),
         });
+        const ctx = operationContext(req, tx);
+        const agent = await authorizeWrite(
+          ctx,
+          body.authorizationToken,
+          moving ? "APPOINTMENT_MOVE" : "APPOINTMENT_UPDATE",
+          current.id,
+          body.branchId,
+          undefined,
+          !!body.capture || !!previousVisit,
+        );
         const nextVersion = current.version + 1;
         const nextStatus = body.status ?? current.status;
         const nextAppointmentStartsAt = new Date(
@@ -1991,6 +2197,41 @@ async function updateSchedule(
           },
         });
         await replaceAppointmentServices(tx, current.id, services);
+        if (body.capture) await applyCapture(ctx, current.id, body.capture);
+        else if (previousVisit && cabin) {
+          await tx.schedulerVisit.update({
+            where: { appointmentId: current.id },
+            data: { cabinResourceId: cabin.id },
+          });
+          for (const [index, attendee] of previousVisit.attendees.entries())
+            await tx.schedulerVisitAttendee.update({
+              where: {
+                appointmentId_visitorId: {
+                  appointmentId: current.id,
+                  visitorId: attendee.visitorId,
+                },
+              },
+              data: { specialistProfileId: cabin.specialists[index] },
+            });
+        }
+        await scheduleRuleMessages(tx, current.id, "APPOINTMENT_UPDATED");
+        if (
+          agent &&
+          current.startsAt.getTime() !== nextAppointmentStartsAt.getTime()
+        )
+          await insertJournal(
+            ctx,
+            current.id,
+            {
+              kind: "RESCHEDULE_REASON",
+              comment:
+                "Cambio de horario de " +
+                current.startsAt.toISOString() +
+                " a " +
+                nextAppointmentStartsAt.toISOString(),
+            },
+            agent.id,
+          );
         await refreshSchedulerAppointmentReminders(tx, {
           appointmentId: current.id,
           previousStartsAt: current.startsAt,
@@ -2104,18 +2345,24 @@ router.post(
           capacityUnits: service.capacityUnits,
           membershipId: service.membershipBenefit?.membershipId ?? null,
         }));
-      const data = await updateSchedule(req, current.id, {
-        branchId: current.branchProfile.branch.id,
-        customerId: current.customerId,
-        startsAt: parsed.data.startsAt,
-        status: ["PENDING", "RESERVED", "CONFIRMED"].includes(current.status)
-          ? (current.status as "PENDING" | "RESERVED" | "CONFIRMED")
-          : undefined,
-        notes: current.notes,
-        services,
-        expectedVersion: parsed.data.expectedVersion,
-        override: parsed.data.override,
-      });
+      const data = await updateSchedule(
+        req,
+        current.id,
+        {
+          branchId: current.branchProfile.branch.id,
+          customerId: current.customerId,
+          startsAt: parsed.data.startsAt,
+          status: ["PENDING", "RESERVED", "CONFIRMED"].includes(current.status)
+            ? (current.status as "PENDING" | "RESERVED" | "CONFIRMED")
+            : undefined,
+          notes: current.notes,
+          services,
+          expectedVersion: parsed.data.expectedVersion,
+          override: parsed.data.override,
+          authorizationToken: parsed.data.authorizationToken,
+        },
+        true,
+      );
       res.json({ success: true, message: "Cita movida", data });
     } catch (error) {
       sendError(res, error);
@@ -2129,6 +2376,11 @@ async function changeStatus(
   nextStatus: SchedulerAppointmentStatus,
   expectedVersion: number,
   reason?: string | null,
+  options: {
+    authorizationToken?: string;
+    capture?: Capture;
+    journal?: z.infer<typeof cancelJournal>;
+  } = {},
 ) {
   return withSerializableRetry(() =>
     prisma.$transaction(
@@ -2174,8 +2426,70 @@ async function changeStatus(
             "VERSION_CONFLICT",
             { currentVersion: current.version },
           );
-        assertSchedulerStatusTransition(current.status, nextStatus);
-        if (current.status === nextStatus)
+        const ctx = operationContext(req, tx);
+        const visit = await tx.schedulerVisit.findUnique({
+          where: { appointmentId: current.id },
+          include: { attendees: true },
+        });
+        const changedAttendance = options.capture?.visit.visitors.some(
+          (v) =>
+            v.attendanceStatus !==
+            (visit?.attendees.find((a) => a.visitorId === v.id)?.attendance ??
+              "PENDING"),
+        );
+        const purchaseOnly =
+          !!options.capture &&
+          !changedAttendance &&
+          current.status === nextStatus &&
+          !!options.capture.purchaseAuthorizationToken &&
+          !options.authorizationToken;
+        const agent = purchaseOnly
+          ? null
+          : await authorizeWrite(
+              ctx,
+              options.authorizationToken,
+              nextStatus === "CANCELED"
+                ? "APPOINTMENT_CANCEL"
+                : "APPOINTMENT_STATUS_CHANGE",
+              current.id,
+              current.branchProfile.branchId,
+              "STATUS:" + nextStatus,
+              !!options.capture || !!visit,
+            );
+        if (options.capture) {
+          const items = options.capture.visit.visitors.map(
+            (v) => v.attendanceStatus,
+          );
+          const derived = items.includes("ATTENDED")
+            ? "ATTENDED"
+            : items.includes("ARRIVED")
+              ? "ARRIVED"
+              : items.every((v) => v === "NO_SHOW")
+                ? "NO_SHOW"
+                : "PENDING";
+          if (changedAttendance)
+            insist(
+              derived === nextStatus,
+              409,
+              "El estado de la cita debe coincidir con la asistencia de sus visitantes.",
+            );
+          await applyCapture(ctx, current.id, options.capture, "attendance");
+        }
+        if (options.journal && nextStatus === "CANCELED")
+          await insertJournal(
+            ctx,
+            current.id,
+            { ...options.journal, kind: "CANCELLATION_REASON" },
+            agent?.id ?? null,
+          );
+        const completedCapture =
+          options.capture &&
+          nextStatus === "ATTENDED" &&
+          ["RESERVED", "CONFIRMED", "PENDING"].includes(current.status) &&
+          current.endsAt <= new Date();
+        if (!completedCapture)
+          assertSchedulerStatusTransition(current.status, nextStatus);
+        if (current.status === nextStatus && !options.capture)
           return appointmentDto(
             await tx.schedulerAppointment.findUniqueOrThrow({
               where: { id: current.id },
@@ -2229,6 +2543,15 @@ async function changeStatus(
           nextAppointmentVersion: nextVersion,
           canceled: ["CANCELED", "ATTENDED", "NO_SHOW"].includes(nextStatus),
         });
+        await scheduleRuleMessages(
+          tx,
+          current.id,
+          nextStatus === "CANCELED"
+            ? "APPOINTMENT_CANCELED"
+            : nextStatus === "ARRIVED"
+              ? "APPOINTMENT_ARRIVAL"
+              : "APPOINTMENT_UPDATED",
+        );
         await propagateSchedulerAppointmentStatusToPos(tx, {
           schedulerAppointmentId: current.id,
           status: nextStatus,
@@ -2288,6 +2611,7 @@ router.post(
         parsed.data.status,
         parsed.data.expectedVersion,
         parsed.data.reason,
+        parsed.data,
       );
       res.json({ success: true, message: "Estado actualizado", data });
     } catch (error) {
@@ -2318,6 +2642,7 @@ router.post(
         "CANCELED",
         parsed.data.expectedVersion,
         parsed.data.reason,
+        parsed.data,
       );
       res.json({ success: true, message: "Cita cancelada", data });
     } catch (error) {
@@ -2428,6 +2753,13 @@ router.post(
           },
           include: { branchProfile: { select: { branchId: true } } },
         });
+        await authorizeWrite(
+          operationContext(req, tx),
+          parsed.data.authorizationToken,
+          "SCHEDULE_BLOCK_CREATE",
+          created.id,
+          parsed.data.branchId,
+        );
         await tx.auditLog.create({
           data: {
             application: "SCHEDULER",
@@ -2526,6 +2858,13 @@ router.put(
         at: startsAt,
       });
       const row = await prisma.$transaction(async (tx) => {
+        await authorizeWrite(
+          operationContext(req, tx),
+          parsed.data.authorizationToken,
+          "SCHEDULE_BLOCK_UPDATE",
+          current.id,
+          parsed.data.branchId,
+        );
         const updated = await tx.schedulerScheduleBlock.updateMany({
           where: {
             id: current.id,
@@ -2628,6 +2967,13 @@ router.post(
           { currentVersion: current.version },
         );
       const row = await prisma.$transaction(async (tx) => {
+        await authorizeWrite(
+          operationContext(req, tx),
+          parsed.data.authorizationToken,
+          "SCHEDULE_BLOCK_DELETE",
+          current.id,
+          current.branchProfile.branchId,
+        );
         const updated = await tx.schedulerScheduleBlock.updateMany({
           where: {
             id: current.id,

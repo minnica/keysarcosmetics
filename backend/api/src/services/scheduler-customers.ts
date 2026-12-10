@@ -57,6 +57,18 @@ export function schedulerCustomerScopeWhere(
     return {
       OR: [
         {
+          attendedVisits: {
+            some: {
+              specialist: {
+                employeeId: access.professionalEmployeeId ?? "__none__",
+              },
+              visit: {
+                appointment: { branchProfile: { branchId: { in: branchIds } } },
+              },
+            },
+          },
+        },
+        {
           portfolios: {
             some: {
               branchId: { in: branchIds },
@@ -89,6 +101,15 @@ export function schedulerCustomerScopeWhere(
 
   return {
     OR: [
+      {
+        attendedVisits: {
+          some: {
+            visit: {
+              appointment: { branchProfile: { branchId: { in: branchIds } } },
+            },
+          },
+        },
+      },
       { portfolios: { some: { branchId: { in: branchIds } } } },
       { posTickets: { some: { branchId: { in: branchIds } } } },
       { posAppointments: { some: { branchId: { in: branchIds } } } },

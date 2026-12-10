@@ -9,6 +9,7 @@ export type SchedulerSettingFieldKind =
   | "color"
   | "email-list"
   | "integer"
+  | "logo"
   | "object-list"
   | "select"
   | "text"
@@ -38,6 +39,22 @@ export interface SchedulerSettingSectionDefinition {
   defaults: Record<string, unknown>;
 }
 
+export const schedulerCompanyLogoMaxBytes = 5_000_000;
+export const schedulerCompanyLogoMimeTypes = [
+  "application/pdf",
+  "image/gif",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+] as const;
+
+export interface SchedulerCompanyLogoAsset {
+  fileName: string;
+  mimeType: string;
+  dataUrl: string;
+  sizeBytes: number;
+}
+
 const toggle = (
   path: string,
   label: string,
@@ -62,7 +79,12 @@ export const schedulerSettingDefinitions: Record<
       "Mantén la identidad pública que usarán las superficies de reservación cuando exista un consumidor conectado.",
     consumer:
       "Documento versionado sin consumidor operativo conectado. Comercio, sucursales y contacto canónicos se administran en Administración.",
-    defaults: { companyName: "", description: "", logoUrl: "", address: "" },
+    defaults: {
+      companyName: "",
+      description: "",
+      logoAsset: null,
+      address: "",
+    },
     fields: [
       {
         path: "companyName",
@@ -79,13 +101,12 @@ export const schedulerSettingDefinitions: Record<
         group: "Identidad",
       },
       {
-        path: "logoUrl",
-        label: "URL del logotipo",
+        path: "logoAsset",
+        label: "Logotipo de la empresa",
         description:
-          "Referencia pública; este formulario no carga archivos privados.",
-        kind: "url",
+          "Carga un PDF o una imagen. La vista previa se ajusta al espacio disponible sin deformarse.",
+        kind: "logo",
         group: "Identidad",
-        placeholder: "https://…",
       },
       {
         path: "address",
@@ -224,6 +245,15 @@ export const schedulerSettingDefinitions: Record<
       limitUnit: "months",
       allowBlockedTimeBookings: false,
       allowExtendedHours: false,
+      showSellerComments: true,
+      showPostSaleComments: true,
+      postSaleCategories: [
+        { name: "Servicio bueno" },
+        { name: "Servicio regular" },
+        { name: "Servicio malo" },
+      ],
+      cancellationReasons: [],
+      rescheduleReasons: [],
       additionalFields: {
         email: { enabled: true, required: false },
         phone: { enabled: true, required: true },
@@ -308,6 +338,48 @@ export const schedulerSettingDefinitions: Record<
         "No amplía los horarios canónicos hasta conectar un consumidor.",
         "Excepciones",
       ),
+      toggle(
+        "showSellerComments",
+        "Comentarios del vendedor",
+        "Muestra el botón después de registrar la asistencia. Cada comentario exige código personal y conserva autor, fecha y cita.",
+        "Seguimiento de la cita",
+      ),
+      toggle(
+        "showPostSaleComments",
+        "Comentarios postventa",
+        "Muestra el botón después de registrar la asistencia y conserva un historial categorizado.",
+        "Seguimiento de la cita",
+      ),
+      {
+        path: "postSaleCategories",
+        label: "Categorías postventa",
+        description:
+          "Opciones como servicio bueno, regular o malo. Los registros guardan una copia del nombre y versión para no alterar históricos.",
+        kind: "object-list",
+        group: "Seguimiento de la cita",
+        itemLabel: "Categoría",
+        itemValueKey: "name",
+      },
+      {
+        path: "cancellationReasons",
+        label: "Motivos frecuentes de cancelación",
+        description:
+          "Catálogo opcional para agilizar la captura; siempre se conserva el motivo escrito en el historial.",
+        kind: "object-list",
+        group: "Motivos",
+        itemLabel: "Motivo",
+        itemValueKey: "name",
+      },
+      {
+        path: "rescheduleReasons",
+        label: "Motivos frecuentes de reagenda",
+        description:
+          "Catálogo opcional para registrar la causa y una fecha tentativa obligatoria.",
+        kind: "object-list",
+        group: "Motivos",
+        itemLabel: "Motivo",
+        itemValueKey: "name",
+      },
       toggle(
         "additionalFields.email.enabled",
         "Pedir e-mail",
@@ -655,6 +727,19 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+export function getSchedulerCompanyLogoAsset(
+  value: unknown,
+): SchedulerCompanyLogoAsset | null {
+  if (!isObject(value)) return null;
+  const asset = {
+    fileName: String(value["fileName"] ?? ""),
+    mimeType: String(value["mimeType"] ?? ""),
+    dataUrl: String(value["dataUrl"] ?? ""),
+    sizeBytes: Number(value["sizeBytes"] ?? 0),
+  };
+  return asset.fileName && asset.dataUrl ? asset : null;
+}
+
 export function mergeSchedulerSettingDocuments(
   ...documents: Array<Record<string, unknown> | undefined>
 ): Record<string, unknown> {
@@ -764,6 +849,25 @@ export function validateSchedulerSettingDocument(
       } catch {
         return `${field.label} debe ser una URL http o https válida.`;
       }
+    }
+    if (field.kind === "logo" && value !== null && value !== undefined) {
+      if (!isObject(value)) return `${field.label} contiene un archivo inválido.`;
+      const mimeType = String(value["mimeType"] ?? "");
+      const dataUrl = String(value["dataUrl"] ?? "");
+      const sizeBytes = Number(value["sizeBytes"] ?? 0);
+      const supportedMimeTypes = new Set<string>(
+        schedulerCompanyLogoMimeTypes,
+      );
+      if (!supportedMimeTypes.has(mimeType))
+        return `${field.label} debe ser PDF, JPG, PNG, WEBP o GIF.`;
+      if (
+        !Number.isFinite(sizeBytes) ||
+        sizeBytes <= 0 ||
+        sizeBytes > schedulerCompanyLogoMaxBytes
+      )
+        return `${field.label} debe pesar como máximo 5 MB.`;
+      if (!dataUrl.startsWith(`data:${mimeType};base64,`))
+        return `${field.label} contiene un archivo inválido.`;
     }
     if (field.kind === "email-list" && Array.isArray(value)) {
       const invalid = value.some((item) => {

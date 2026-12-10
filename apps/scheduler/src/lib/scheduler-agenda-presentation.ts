@@ -37,6 +37,25 @@ function schedulerMinutesToTime(totalMinutes: number): string {
   return `${hours.toString().padStart(2, "0")}:${minutes.toString().padStart(2, "0")}`;
 }
 
+export function buildSchedulerCalendarTimeSlots(
+  config: SchedulerOperatingHours,
+  slotMinutes: number,
+): string[] {
+  if (!Number.isFinite(slotMinutes) || slotMinutes <= 0) return [];
+  const windows = config.schedule.filter((day) => day.enabled);
+  if (!windows.length && !config.is24Hours) return [];
+  const start = config.is24Hours
+    ? 0
+    : Math.min(...windows.map((day) => schedulerTimeToMinutes(day.open)));
+  const end = config.is24Hours
+    ? 1_440
+    : Math.max(...windows.map((day) => schedulerTimeToMinutes(day.close)));
+  return Array.from(
+    { length: Math.max(0, Math.ceil((end - start) / slotMinutes)) },
+    (_, index) => schedulerMinutesToTime(start + index * slotMinutes),
+  );
+}
+
 function schedulerOperatingWindow(config: SchedulerOperatingHours, date: Date) {
   if (config.is24Hours) {
     return {
@@ -111,6 +130,8 @@ export interface SchedulerAgendaColumn {
   entityId: string | null;
   branchProfileId: string;
   kind: SchedulerAgendaColumnKind;
+  resourceKind: "ROOM" | "EQUIPMENT" | "STATION" | "OTHER" | null;
+  capacity: number | null;
   label: string;
   active: boolean;
   avatarUrl: string | null;
@@ -407,6 +428,8 @@ export function buildSchedulerAgendaPresentation({
         entityId: professional.id,
         branchProfileId: branch.id,
         kind: "PROFESSIONAL" as const,
+        resourceKind: null,
+        capacity: null,
         label: professional.name,
         active: professional.active,
         avatarUrl: null,
@@ -418,6 +441,8 @@ export function buildSchedulerAgendaPresentation({
         entityId: resource.id,
         branchProfileId: branch.id,
         kind: "RESOURCE" as const,
+        resourceKind: resource.kind,
+        capacity: resource.capacity,
         label: resource.name,
         active: resource.active,
         avatarUrl: null,
@@ -430,6 +455,69 @@ export function buildSchedulerAgendaPresentation({
       adaptSchedulerAppointment(appointment, appointmentExtras[appointment.id]),
     ),
     blocks: blocks.map(adaptSchedulerBlock),
+  };
+}
+
+export function scopeSchedulerAgendaPresentationColumns(
+  presentation: SchedulerAgendaPresentation,
+  branchId: string,
+): SchedulerAgendaPresentation {
+  const scope = (columnId: string) => `branch:${branchId}:${columnId}`;
+  return {
+    columns: presentation.columns.map((column) => ({
+      ...column,
+      id: scope(column.id),
+    })),
+    appointments: presentation.appointments.map((appointment) => ({
+      ...appointment,
+      columnIds: appointment.columnIds.map(scope),
+    })),
+    blocks: presentation.blocks.map((block) => ({
+      ...block,
+      columnIds: block.columnIds.map(scope),
+    })),
+  };
+}
+
+export function projectSchedulerActualAttendanceColumns(
+  presentation: SchedulerAgendaPresentation,
+  attendingSpecialistIdsByAppointment: Readonly<
+    Record<string, readonly string[]>
+  >,
+): SchedulerAgendaPresentation {
+  const columnById = new Map(
+    presentation.columns.map((column) => [column.id, column]),
+  );
+
+  return {
+    ...presentation,
+    appointments: presentation.appointments.map((appointment) => {
+      const actualSpecialistIds = new Set(
+        attendingSpecialistIdsByAppointment[appointment.id] ?? [],
+      );
+      const actualProfessionalColumnIds = presentation.columns
+        .filter(
+          (column) =>
+            column.kind === "PROFESSIONAL" &&
+            column.branchProfileId === appointment.branchProfileId &&
+            column.entityId !== null &&
+            actualSpecialistIds.has(column.entityId),
+        )
+        .map((column) => column.id);
+      const nonProfessionalColumnIds = appointment.columnIds.filter(
+        (columnId) => columnById.get(columnId)?.kind !== "PROFESSIONAL",
+      );
+
+      return {
+        ...appointment,
+        columnIds: [
+          ...new Set([
+            ...nonProfessionalColumnIds,
+            ...actualProfessionalColumnIds,
+          ]),
+        ],
+      };
+    }),
   };
 }
 
@@ -462,6 +550,8 @@ export function buildSchedulerVisualColumns(
       id: column.id,
       ...(column.entityId ? { entityId: column.entityId } : {}),
       kind: column.kind === "RESOURCE" ? "RESOURCE" : "PROFESSIONAL",
+      ...(column.resourceKind ? { resourceKind: column.resourceKind } : {}),
+      ...(column.capacity ? { capacity: column.capacity } : {}),
       commerceIds: [commerceId],
       branchIds: [branchId],
       name: column.label,

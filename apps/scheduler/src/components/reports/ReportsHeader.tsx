@@ -1,7 +1,14 @@
 "use client";
 
 import { Search } from "lucide-react";
-export type ReportsPage = "summary" | "reservations" | "sales";
+export type ReportsPage =
+  | "summary"
+  | "reservations"
+  | "sales"
+  | "cabin-sales"
+  | "commissions"
+  | "projections"
+  | "appointment-journal";
 
 export function ReportsHeader({
   active,
@@ -27,7 +34,15 @@ export function ReportsHeader({
                 ? "Reservas"
                 : active === "sales"
                   ? "Ventas y pagos"
-                  : "Resumen"}
+                  : active === "cabin-sales"
+                    ? "Compras de agenda o cabinas"
+                    : active === "commissions"
+                      ? "Comisiones"
+                      : active === "projections"
+                        ? "Proyecciones mensuales"
+                        : active === "appointment-journal"
+                          ? "Seguimiento y comentarios"
+                          : "Resumen"}
             </p>
           </div>
         </div>

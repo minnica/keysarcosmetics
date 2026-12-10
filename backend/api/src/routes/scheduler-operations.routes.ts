@@ -30,6 +30,14 @@ import {
   validateSchedulerAvailabilityRules,
 } from "../services/scheduler-operations";
 
+import {
+  endpoint,
+  ensureCommerce,
+  branchIds as scopedBranchIds,
+  insist,
+} from "../services/scheduler-workspace";
+const money = z.string().regex(/^\d{1,12}(\.\d{1,2})?$/);
+const marketing = z.enum(["STANDARD", "PROMOTION", "CAMPAIGN"]);
 const router: ExpressRouter = Router();
 const id = z.string().trim().min(1).max(191);
 const isoDate = z.string().datetime({ offset: true });
@@ -69,6 +77,10 @@ const professionalSchema = activeRangeSchema
   });
 const serviceSchema = activeRangeSchema
   .extend({
+    categoryId: id.optional(),
+    listPrice: money.optional(),
+    marketingType: marketing.optional(),
+    campaignName: z.string().trim().max(160).nullable().optional(),
     durationMinutes: z.number().int().min(1).max(1440),
     preparationMinutes: z.number().int().min(0).max(1440),
     cleanupMinutes: z.number().int().min(0).max(1440),
@@ -215,17 +227,19 @@ async function requireOperationsRead(
     return;
   }
   if (
+    !(
+      req.path === "/catalog" &&
+      hasSchedulerCapability(access, "scheduler/agenda", "READ")
+    ) &&
     !readScreens.some((screen) =>
       hasSchedulerCapability(access, screen, "READ"),
     )
   ) {
-    res
-      .status(403)
-      .json({
-        success: false,
-        message: "No tienes acceso a los catálogos de Scheduler",
-        data: null,
-      });
+    res.status(403).json({
+      success: false,
+      message: "No tienes acceso a los catálogos de Scheduler",
+      data: null,
+    });
     return;
   }
   req.schedulerAccess = access;
@@ -493,26 +507,30 @@ router.get("/candidates", requireOperationsRead, async (req, res) => {
 router.get("/catalog", requireOperationsRead, async (req, res) => {
   try {
     const access = req.schedulerAccess!;
-    const canReadLocals = hasSchedulerCapability(
-      access,
-      "scheduler/administration/locals",
-      "READ",
-    );
-    const canReadProfessionals = hasSchedulerCapability(
-      access,
-      "scheduler/administration/professionals",
-      "READ",
-    );
-    const canReadServices = hasSchedulerCapability(
-      access,
-      "scheduler/administration/services",
-      "READ",
-    );
-    const canReadResources = hasSchedulerCapability(
-      access,
-      "scheduler/administration/resources",
-      "READ",
-    );
+    const canReadLocals =
+      hasSchedulerCapability(access, "scheduler/agenda", "READ") ||
+      hasSchedulerCapability(access, "scheduler/administration/locals", "READ");
+    const canReadProfessionals =
+      hasSchedulerCapability(access, "scheduler/agenda", "READ") ||
+      hasSchedulerCapability(
+        access,
+        "scheduler/administration/professionals",
+        "READ",
+      );
+    const canReadServices =
+      hasSchedulerCapability(access, "scheduler/agenda", "READ") ||
+      hasSchedulerCapability(
+        access,
+        "scheduler/administration/services",
+        "READ",
+      );
+    const canReadResources =
+      hasSchedulerCapability(access, "scheduler/agenda", "READ") ||
+      hasSchedulerCapability(
+        access,
+        "scheduler/administration/resources",
+        "READ",
+      );
     const branchIds = access.authorizedBranches.map((branch) => branch.id);
     const professionalWhere: Prisma.SchedulerProfessionalProfileWhereInput =
       access.selfProfessionalOnly
@@ -566,7 +584,9 @@ router.get("/catalog", requireOperationsRead, async (req, res) => {
           },
         },
         include: {
-          catalogItem: { select: { sku: true, name: true, active: true } },
+          catalogItem: {
+            select: { sku: true, name: true, active: true, listPrice: true },
+          },
           branchAssignments: {
             where: { active: true },
             select: { branchProfileId: true },
@@ -621,6 +641,16 @@ router.get("/catalog", requireOperationsRead, async (req, res) => {
     const visibleProfessionalIds = new Set(professionals.map((row) => row.id));
     const visibleServiceIds = new Set(services.map((row) => row.id));
     const data: SchedulerOperationalCatalogDto = {
+      serviceCategories: (
+        await prisma.schedulerServiceCategory.findMany({
+          where: { commerceId: { in: commerceIds } },
+          orderBy: { name: "asc" },
+        })
+      ).map((row) => ({
+        ...row,
+        effectiveFrom: row.effectiveFrom.toISOString(),
+        effectiveTo: row.effectiveTo?.toISOString() ?? null,
+      })),
       commerces: canReadLocals
         ? commerces.map((row) => ({
             id: row.id,
@@ -634,7 +664,7 @@ router.get("/catalog", requireOperationsRead, async (req, res) => {
         id: row.id,
         branchId: row.branchId,
         branchName: row.branch.nombre,
-        branchActive: row.branch.activa,
+        branchActive: row.branch.activa || row.standalone,
         commerceId: row.commerceId,
         timezone: row.timezone,
         bookingEnabled: row.bookingEnabled,
@@ -669,6 +699,12 @@ router.get("/catalog", requireOperationsRead, async (req, res) => {
               sku: row.catalogItem.sku,
               name: row.catalogItem.name,
               catalogActive: row.catalogItem.active,
+              listPrice: (
+                row.schedulerPrice ?? row.catalogItem.listPrice
+              ).toFixed(2),
+              categoryId: row.schedulerCategoryId ?? "",
+              marketingType: marketing.parse(row.marketingType),
+              campaignName: row.campaignName,
               durationMinutes: row.durationMinutes,
               preparationMinutes: row.preparationMinutes,
               cleanupMinutes: row.cleanupMinutes,
@@ -1389,9 +1425,26 @@ router.put(
       const range = parseSchedulerEffectiveRange(parsed.data);
       const branchProfileScopeIds = await schedulerBranchProfileScopeIds(req);
       const profile = await prisma.$transaction(async (tx) => {
+        if (parsed.data.categoryId) {
+          const category = await tx.schedulerServiceCategory.findFirst({
+            where: { id: parsed.data.categoryId, active: true },
+          });
+          if (
+            !category ||
+            branchProfiles.some((b) => b.commerceId !== category.commerceId)
+          )
+            throw new Error("La categoría no pertenece al comercio.");
+        }
+        const commercial = {
+          schedulerCategoryId: parsed.data.categoryId,
+          schedulerPrice: parsed.data.listPrice,
+          marketingType: parsed.data.marketingType,
+          campaignName: parsed.data.campaignName,
+        };
         const updated = await tx.schedulerServiceProfile.upsert({
           where: { catalogItemId },
           create: {
+            ...commercial,
             catalogItemId,
             durationMinutes: parsed.data.durationMinutes,
             preparationMinutes: parsed.data.preparationMinutes,
@@ -1404,6 +1457,7 @@ router.put(
             deactivatedAt: parsed.data.active ? null : new Date(),
           },
           update: {
+            ...commercial,
             durationMinutes: parsed.data.durationMinutes,
             preparationMinutes: parsed.data.preparationMinutes,
             cleanupMinutes: parsed.data.cleanupMinutes,
@@ -2166,4 +2220,129 @@ router.put(
   },
 );
 
+const categoryInput = z
+  .object({
+    commerceId: id,
+    name: z.string().trim().min(1).max(160),
+    description: z.string().max(1000).nullable().optional(),
+    color: z.string().regex(/^#[a-f0-9]{6}$/i),
+    active: z.boolean(),
+    expectedVersion: z.number().int().positive().optional(),
+  })
+  .strict();
+for (const method of ["post", "put"] as const)
+  endpoint(
+    router,
+    method,
+    "/service-categories" + (method === "put" ? "/:id" : ""),
+    "scheduler/administration/services",
+    "ADMIN",
+    async (ctx) => {
+      const input = categoryInput.parse(ctx.req.body);
+      await ensureCommerce(ctx.tx, ctx.access, input.commerceId);
+      const values = {
+        name: input.name,
+        normalizedName: normalizeSchedulerCatalogName(input.name),
+        description: input.description ?? null,
+        color: input.color,
+        active: input.active,
+      };
+      if (method === "post")
+        return ctx.tx.schedulerServiceCategory.create({
+          data: { commerceId: input.commerceId, ...values },
+        });
+      const match = await ctx.tx.schedulerServiceCategory.updateMany({
+        where: {
+          id: ctx.req.params["id"],
+          commerceId: input.commerceId,
+          version: input.expectedVersion ?? -1,
+        },
+        data: { ...values, version: { increment: 1 } },
+      });
+      insist(
+        match.count === 1,
+        409,
+        "La categoría cambió o no está disponible.",
+      );
+      return { id: ctx.req.params["id"] };
+    },
+  );
+endpoint(
+  router,
+  "post",
+  "/services",
+  "scheduler/administration/services",
+  "ADMIN",
+  async (ctx) => {
+    const { name, ...raw } = z
+      .object({ name: z.string().trim().min(1).max(240) })
+      .passthrough()
+      .parse(ctx.req.body);
+    const input = serviceSchema.parse(raw);
+    const category = await ctx.tx.schedulerServiceCategory.findFirst({
+      where: { id: input.categoryId ?? "", active: true },
+    });
+    insist(category, 400, "Selecciona una categoría vigente.");
+    const ids = [...new Set(input.branchProfileIds)];
+    const branches = await ctx.tx.schedulerBranchProfile.findMany({
+      where: {
+        id: { in: ids },
+        branchId: { in: scopedBranchIds(ctx.access) },
+        active: true,
+        commerceId: category.commerceId,
+      },
+    });
+    insist(
+      ids.length > 0 && branches.length === ids.length,
+      403,
+      "Sucursal fuera del comercio o del alcance.",
+    );
+    const prefix =
+      normalizeSchedulerCatalogName(category.name)
+        .replace(/[^a-z0-9]/gi, "")
+        .slice(0, 3)
+        .toUpperCase() || "SER";
+    await ctx.tx
+      .$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${"scheduler-sku:" + prefix},0))`;
+    const existing = await ctx.tx.catalogItem.findMany({
+      where: { sku: { startsWith: prefix + "-" } },
+      select: { sku: true },
+    });
+    const seq =
+      existing.reduce(
+        (n, r) => Math.max(n, Number(r.sku.slice(prefix.length + 1)) || 0),
+        0,
+      ) + 1;
+    const item = await ctx.tx.catalogItem.create({
+      data: {
+        name,
+        normalizedName: normalizeSchedulerCatalogName(name),
+        sku: prefix + "-" + String(seq).padStart(4, "0"),
+        kind: "SERVICE",
+        listPrice: input.listPrice ?? "0",
+      },
+    });
+    const profile = await ctx.tx.schedulerServiceProfile.create({
+      data: {
+        catalogItemId: item.id,
+        durationMinutes: input.durationMinutes,
+        preparationMinutes: input.preparationMinutes,
+        cleanupMinutes: input.cleanupMinutes,
+        capacity: input.capacity,
+        mode: input.mode,
+        acceptsOnline: input.acceptsOnline,
+        active: input.active,
+        schedulerCategoryId: category.id,
+        schedulerPrice: input.listPrice,
+        marketingType: input.marketingType,
+        campaignName: input.campaignName,
+        ...parseSchedulerEffectiveRange(input),
+        branchAssignments: {
+          create: ids.map((branchProfileId) => ({ branchProfileId })),
+        },
+      },
+    });
+    return { id: profile.id, catalogItemId: item.id, sku: item.sku };
+  },
+);
 export default router;

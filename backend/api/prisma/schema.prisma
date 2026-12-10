@@ -21,6 +21,9 @@ enum PosTerminalStatus {
 }
 
 model Usuario {
+  agendaAccess SchedulerStaffAccess?
+  schedulerVisitJournal SchedulerVisitJournal[]
+  schedulerWorkspaceConfigurations SchedulerWorkspaceConfiguration[]
   id                                      String                             @id @default(cuid())
   nombre                                  String
   email                                   String                             @unique
@@ -176,6 +179,10 @@ model Bank {
 }
 
 model Position {
+  agendaUsers SchedulerStaffAccess[]
+  agendaDescription String?
+  agendaManaged Boolean @default(false)
+  agendaVersion Int @default(1)
   id                            String                              @id @default(cuid())
   nombre                        String                              @unique
   activo                        Boolean                             @default(true)
@@ -658,6 +665,7 @@ enum SchedulerResourceKind {
 }
 
 model SchedulerCommerce {
+  serviceCategories SchedulerServiceCategory[]
   id                       String                             @id @default(cuid())
   name                     String                             @db.VarChar(160)
   normalizedName           String                             @unique @db.VarChar(180)
@@ -686,6 +694,7 @@ model SchedulerCommerce {
 }
 
 model SchedulerBranchProfile {
+  standalone Boolean @default(false)
   id                      String                                   @id @default(cuid())
   branchId                String                                   @unique
   branch                  Sucursal                                 @relation(fields: [branchId], references: [id], onDelete: Restrict)
@@ -721,6 +730,8 @@ model SchedulerBranchProfile {
 }
 
 model SchedulerProfessionalProfile {
+  visitAttendees SchedulerVisitAttendee[]
+  customerPreferences SchedulerCustomerSpecialist[]
   id                      String                                   @id @default(cuid())
   employeeId              String                                   @unique
   employee                Empleado                                 @relation(fields: [employeeId], references: [id], onDelete: Restrict)
@@ -765,6 +776,11 @@ model SchedulerProfessionalBranchAssignment {
 }
 
 model SchedulerServiceProfile {
+  schedulerPrice Decimal? @db.Decimal(14,2)
+  schedulerCategoryId String?
+  schedulerCategory SchedulerServiceCategory? @relation(fields:[schedulerCategoryId],references:[id],onDelete:Restrict)
+  marketingType String @default("STANDARD") @db.VarChar(32)
+  campaignName String? @db.VarChar(160)
   id                      String                                   @id @default(cuid())
   catalogItemId           String                                   @unique
   catalogItem             CatalogItem                              @relation(fields: [catalogItemId], references: [id], onDelete: Restrict)
@@ -901,6 +917,7 @@ model SchedulerProfessionalGroupMember {
 }
 
 model SchedulerResource {
+  visits SchedulerVisit[]
   id                     String                                @id @default(cuid())
   branchProfileId        String
   branchProfile          SchedulerBranchProfile                @relation(fields: [branchProfileId], references: [id], onDelete: Restrict)
@@ -1006,6 +1023,7 @@ enum SchedulerAppointmentStatus {
 }
 
 enum SchedulerAppointmentOrigin {
+  CUSTOMER_PORTAL
   SCHEDULER
   POS
   INTERNAL_API
@@ -1029,6 +1047,10 @@ enum SchedulerScheduleBlockStatus {
 }
 
 model SchedulerAppointment {
+  portalBooking SchedulerPortalBooking?
+  aestheticVisits SchedulerAestheticVisit[]
+  visit SchedulerVisit?
+  visitJournal SchedulerVisitJournal[]
   id                 String                             @id @default(uuid()) @db.Uuid
   branchProfileId    String
   branchProfile      SchedulerBranchProfile             @relation(fields: [branchProfileId], references: [id], onDelete: Restrict)
@@ -1042,10 +1064,10 @@ model SchedulerAppointment {
   notes              String?
   cancellationReason String?                            @db.VarChar(500)
   version            Int                                @default(1)
-  createdByUserId    String
-  createdByUser      Usuario                            @relation("SchedulerAppointmentCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
-  updatedByUserId    String
-  updatedByUser      Usuario                            @relation("SchedulerAppointmentUpdatedBy", fields: [updatedByUserId], references: [id], onDelete: Restrict)
+  createdByUserId    String?
+  createdByUser      Usuario?                            @relation("SchedulerAppointmentCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  updatedByUserId    String?
+  updatedByUser      Usuario?                            @relation("SchedulerAppointmentUpdatedBy", fields: [updatedByUserId], references: [id], onDelete: Restrict)
   services           SchedulerAppointmentService[]
   stateHistory       SchedulerAppointmentStateHistory[]
   idempotencyKeys    SchedulerIdempotencyKey[]
@@ -1144,8 +1166,10 @@ model SchedulerAppointmentStateHistory {
   toStatus      SchedulerAppointmentStatus
   reason        String?                     @db.VarChar(500)
   version       Int
-  actorUserId   String
-  actorUser     Usuario                     @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+  actorCustomerId String?
+  actorCustomer Customer? @relation(fields:[actorCustomerId],references:[id],onDelete:Restrict)
+  actorUserId   String?
+  actorUser     Usuario?                     @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
   creadoEn      DateTime                    @default(now())
 
   @@unique([appointmentId, version])
@@ -1361,6 +1385,9 @@ enum SchedulerSettingScope {
 }
 
 model SchedulerPackageProfile {
+  displayName String? @db.VarChar(160)
+  schedulerPrice Decimal? @db.Decimal(14,2)
+  kind String @default("PACKAGE") @db.VarChar(16)
   id                String                             @id @default(cuid())
   posPackageId      String                             @unique
   posPackage        PosPackage                         @relation(fields: [posPackageId], references: [id], onDelete: Restrict)
@@ -1622,6 +1649,7 @@ model SchedulerSettingVersion {
 // ─── Scheduler: comunicaciones, documentos, expediente y encuestas ─────────
 
 enum SchedulerMessageChannel {
+  IN_APP
   WHATSAPP
   EMAIL
   SMS
@@ -1816,6 +1844,7 @@ model SchedulerConsentTemplateVersion {
 }
 
 model SchedulerConsentRecord {
+  portalSignerName String? @db.VarChar(240)
   id                    String                          @id @default(uuid()) @db.Uuid
   templateVersionId     String                          @db.Uuid
   templateVersion       SchedulerConsentTemplateVersion @relation(fields: [templateVersionId], references: [id], onDelete: Restrict)
@@ -2209,6 +2238,11 @@ model CustomerSource {
 }
 
 model Customer {
+  portalStateChanges SchedulerAppointmentStateHistory[]
+  portalSessions SchedulerPortalSession[]
+  aestheticVisits SchedulerAestheticVisit[]
+  attendedVisits SchedulerVisitAttendee[]
+  specialistPreference SchedulerCustomerSpecialist?
   id                       String                            @id @default(cuid())
   displayName              String                            @db.VarChar(240)
   normalizedName           String                            @db.VarChar(260)
@@ -3196,6 +3230,7 @@ enum PosVoucherIssueStatus {
 }
 
 model PosTicket {
+  schedulerVisitAttendees SchedulerVisitAttendee[]
   id                    String                 @id @default(uuid()) @db.Uuid
   folio                 String                 @unique @db.VarChar(80)
   terminalSequence      BigInt
@@ -4647,4 +4682,223 @@ model PayrollAuditEvent {
 
   @@index([entityType, entityId, createdAt])
   @@index([userId, createdAt])
+}
+
+model SchedulerVisit {
+  paymentsReceived SchedulerVisitPayment[] @relation("AgendaPaymentVisit")
+  paymentsFrom SchedulerVisitPayment[] @relation("AgendaPaymentOrigin")
+  appointmentId       String                    @id @db.Uuid
+  appointment         SchedulerAppointment       @relation(fields: [appointmentId], references: [id], onDelete: Restrict)
+  cabinResourceId     String?
+  cabin               SchedulerResource?         @relation(fields: [cabinResourceId], references: [id], onDelete: Restrict)
+  representativeId    String?
+  representative      SchedulerOperationAgent?   @relation(fields: [representativeId], references: [id], onDelete: Restrict)
+  capacity            Int                       @default(1)
+  portfolioOwnerName String? @db.VarChar(240)
+  answers             Json                      @default("[]")
+  attendees           SchedulerVisitAttendee[]
+  updatedAt           DateTime                  @updatedAt
+}
+
+model SchedulerVisitAttendee {
+  saleRecorded Decimal? @db.Decimal(14,2)
+  depositRecorded Decimal? @db.Decimal(14,2)
+  standaloneSale Boolean @default(false)
+  appointmentId       String                        @db.Uuid
+  visit               SchedulerVisit                @relation(fields: [appointmentId], references: [appointmentId], onDelete: Restrict)
+  visitorId           String                        @db.VarChar(191)
+  sequence            Int
+  customerId          String?
+  customer            Customer?                     @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  name                String                        @db.VarChar(240)
+  specialistProfileId String
+  specialist          SchedulerProfessionalProfile  @relation(fields: [specialistProfileId], references: [id], onDelete: Restrict)
+  attendance          String                        @default("PENDING") @db.VarChar(16)
+  noShowReason        String?                       @db.VarChar(500)
+  noShowAt            DateTime?
+  courtesy            Boolean                       @default(false)
+  purchaseKind        String?                       @db.VarChar(16)
+  ticketId            String?                       @db.Uuid
+  ticket              PosTicket?                    @relation(fields: [ticketId], references: [id], onDelete: Restrict)
+  purchaseSnapshot    Json?
+  @@id([appointmentId, visitorId])
+  @@unique([appointmentId, sequence])
+  @@unique([appointmentId, customerId])
+  @@index([customerId])
+}
+
+model SchedulerVisitJournal {
+  id              String                @id @default(uuid()) @db.Uuid
+  appointmentId   String                @db.Uuid
+  appointment     SchedulerAppointment  @relation(fields: [appointmentId], references: [id], onDelete: Restrict)
+  kind            String                @db.VarChar(32)
+  comment         String                @db.VarChar(4000)
+  categoryId      String?
+  categoryLabel   String?
+  categoryVersion Int?
+  tentativeDate   String?               @db.VarChar(10)
+  actorUserId     String
+  actor           Usuario               @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+  agentId         String?
+  agent           SchedulerOperationAgent? @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  createdAt       DateTime              @default(now())
+  @@index([appointmentId, createdAt])
+}
+
+model SchedulerOperationAgent {
+  id              String       @id @default(cuid())
+  source          String       @db.VarChar(16)
+  externalId      String
+  name            String       @db.VarChar(240)
+  role            String       @db.VarChar(160)
+  active          Boolean      @default(true)
+  allowedPurposes String[]
+  codeFingerprint String?      @unique @db.VarChar(64)
+  codeHash        String?
+  updatedAt       DateTime     @updatedAt
+  visits          SchedulerVisit[]
+  entries         SchedulerVisitJournal[]
+  @@unique([source, externalId])
+}
+
+model SchedulerCustomerSpecialist {
+  customerId            String                       @id
+  customer              Customer                     @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  specialistProfileId   String
+  specialist            SchedulerProfessionalProfile @relation(fields: [specialistProfileId], references: [id], onDelete: Restrict)
+  updatedAt             DateTime                     @updatedAt
+}
+
+model SchedulerWorkspaceConfiguration {
+  id          String           @id @default(uuid()) @db.Uuid
+  kind        String           @db.VarChar(48)
+  scope       String           @db.VarChar(191)
+  key         String           @db.VarChar(191)
+  value       Json
+  version     Int              @default(1)
+  updatedById String
+  updatedBy   Usuario          @relation(fields: [updatedById], references: [id], onDelete: Restrict)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  @@unique([kind, scope, key])
+  @@index([kind, scope])
+}
+
+model SchedulerServiceCategory {
+  id String @id @default(cuid())
+  commerceId String
+  commerce SchedulerCommerce @relation(fields:[commerceId],references:[id],onDelete:Restrict)
+  name String @db.VarChar(160)
+  normalizedName String @db.VarChar(180)
+  description String?
+  color String @db.VarChar(10)
+  active Boolean @default(true)
+  version Int @default(1)
+  effectiveFrom DateTime @default(now())
+  effectiveTo DateTime?
+  services SchedulerServiceProfile[]
+  @@unique([commerceId,normalizedName])
+}
+model SchedulerPortalChallenge {
+  id String @id @default(uuid()) @db.Uuid
+  subjectHash String @db.Char(64)
+  clientHash String @db.Char(64)
+  customerId String?
+  secretHash String @db.Char(64)
+  expiresAt DateTime
+  usedAt DateTime?
+  attempts Int @default(0)
+  createdAt DateTime @default(now())
+  @@index([subjectHash,createdAt])
+  @@index([clientHash,createdAt])
+}
+model SchedulerPortalBooking {
+  appointmentId String @id @db.Uuid
+  appointment SchedulerAppointment @relation(fields:[appointmentId],references:[id],onDelete:Restrict)
+  originalPrice Decimal @db.Decimal(14,2)
+  finalPrice Decimal @db.Decimal(14,2)
+  rescheduleCount Int @default(0)
+}
+model SchedulerAestheticVisit {
+  photos SchedulerAestheticPhoto[]
+  id String @id @default(cuid())
+  appointmentId String @db.Uuid
+  appointment SchedulerAppointment @relation(fields:[appointmentId],references:[id],onDelete:Restrict)
+  customerId String
+  customer Customer @relation(fields:[customerId],references:[id],onDelete:Restrict)
+  ciphertext String
+  iv String
+  authTag String
+  encryptionKeyVersion String
+  version Int @default(1)
+  signedAt DateTime?
+  signedBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([appointmentId,customerId])
+  @@index([customerId])
+}
+
+model SchedulerPortalSession {
+  id String @id @default(uuid()) @db.Uuid
+  tokenHash String @unique @db.Char(64)
+  customerId String
+  customer Customer @relation(fields:[customerId],references:[id],onDelete:Restrict)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  @@index([customerId,expiresAt])
+}
+
+model SchedulerStaffAccess {
+  userId String @id
+  user Usuario @relation(fields:[userId],references:[id],onDelete:Restrict)
+  positionId String
+  position Position @relation(fields:[positionId],references:[id],onDelete:Restrict)
+  firstName String
+  lastName String
+  email String @unique
+  phone String?
+  branchIds String[]
+  active Boolean @default(true)
+  twoFactorEnabled Boolean @default(false)
+  passwordHash String?
+  loginHash String? @unique
+  loginExpiresAt DateTime?
+  resetHash String? @unique
+  resetExpiresAt DateTime?
+  passwordResetSentAt DateTime?
+  version Int @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model SchedulerAestheticPhoto {
+  id String @id @default(uuid()) @db.Uuid
+  recordId String
+  record SchedulerAestheticVisit @relation(fields:[recordId],references:[id],onDelete:Restrict)
+  ciphertext String
+  iv String
+  authTag String
+  encryptionKeyVersion String
+  digest String @db.Char(64)
+  expiresAt DateTime?
+  createdAt DateTime @default(now())
+  @@index([recordId])
+}
+
+model SchedulerVisitPayment {
+  id String @id @default(uuid()) @db.Uuid
+  sourceAppointmentId String @db.Uuid
+  source SchedulerVisit @relation("AgendaPaymentOrigin",fields:[sourceAppointmentId],references:[appointmentId],onDelete:Restrict)
+  visitAppointmentId String @db.Uuid
+  visit SchedulerVisit @relation("AgendaPaymentVisit",fields:[visitAppointmentId],references:[appointmentId],onDelete:Restrict)
+  customerId String
+  amount Decimal @db.Decimal(14,2)
+  kind String @db.VarChar(16)
+  actorId String
+  actorName String
+  actorRole String
+  posPaymentOperationId String? @unique @db.Uuid
+  createdAt DateTime @default(now())
+  @@index([sourceAppointmentId,customerId])
 }

@@ -80,6 +80,12 @@ import type {
   PosAgendaMembershipReservationRequestDto,
   PosAgendaSlotDto,
   SchedulerAccessManagementDto,
+  SchedulerManagedUserDto,
+  SchedulerManagedUserWriteDto,
+  SchedulerManagedRoleWriteDto,
+  SchedulerPasswordResetDispatchDto,
+  SchedulerPasswordResetConfirmDto,
+  SchedulerUserAccessManagementDto,
   SchedulerAuthorizationDto,
   SchedulerAuthorizationConsumeRequestDto,
   SchedulerAuthorizationRequestDto,
@@ -100,6 +106,9 @@ import type {
   SchedulerProfessionalServiceWriteDto,
   SchedulerResourceWriteDto,
   SchedulerServiceProfileWriteDto,
+  SchedulerServiceCreateDto,
+  SchedulerServiceCategoryDto,
+  SchedulerServiceCategoryWriteDto,
   SchedulerServiceResourceRequirementWriteDto,
   SchedulerSpecialtyWriteDto,
   SchedulerCustomerDetailDto,
@@ -107,6 +116,11 @@ import type {
   SchedulerCustomerFieldDefinitionRequest,
   SchedulerCustomerFieldDefinitionWriteDto,
   SchedulerCustomerFinancialHistoryDto,
+  SchedulerCustomerPortalAccessChallengeDto,
+  SchedulerCustomerPortalAppointmentDto,
+  SchedulerCustomerPortalAvailabilitySlotDto,
+  SchedulerCustomerPortalOverviewDto,
+  SchedulerCustomerPortalSessionDto,
   SchedulerCustomerMergeRequestDto,
   SchedulerCustomerMergeResultDto,
   SchedulerCustomerPageDto,
@@ -116,6 +130,7 @@ import type {
   SchedulerCustomerVisitHistoryDto,
   SchedulerCustomerWriteDto,
   SchedulerAppointmentCreateDto,
+  SchedulerAppointmentCancelDto,
   SchedulerAppointmentDto,
   SchedulerAppointmentListRequest,
   SchedulerAppointmentMoveDto,
@@ -132,6 +147,7 @@ import type {
   SchedulerCommissionPolicyWriteDto,
   SchedulerGiftCardTemplateWriteDto,
   SchedulerPackageProfileWriteDto,
+  SchedulerPackageProfileCreateDto,
   SchedulerPosReferencesDto,
   SchedulerResolvedSettingDto,
   SchedulerSettingSection,
@@ -144,10 +160,16 @@ import type {
   SchedulerConsentTemplateDto,
   SchedulerDocumentDto,
   SchedulerMedicalRecordDto,
+  SchedulerAestheticWorkspaceDto,
+  SchedulerAestheticVisitRecordDto,
+  SchedulerAestheticVisitRecordWriteDto,
   SchedulerMessageChannel,
   SchedulerMessageOutboxDto,
   SchedulerMessageTemplateDto,
   SchedulerMessageTemplateWriteDto,
+  SchedulerNotificationRuleDto,
+  SchedulerNotificationRuleWriteDto,
+  SchedulerNotificationSummaryDto,
   SchedulerSurveyDto,
   SchedulerSurveyPublicDto,
   SchedulerSurveyWriteDto,
@@ -198,12 +220,14 @@ export function createApiClient(baseURL: string): AxiosInstance {
 }
 
 export interface SchedulerApiClientOptions {
+  staffLoginPath?: string;
   getAccessToken?: () => string | null;
   setAccessToken?: (token: string | null) => void;
 }
 
 export interface SchedulerApiClient {
   login(email: string, password: string): Promise<SchedulerBootstrapDto>;
+  completeStaffVerification(token:string):Promise<void>;
   bootstrap(): Promise<SchedulerBootstrapDto>;
   updateSecondarySecret(
     input: SchedulerSecondarySecretRequestDto,
@@ -215,6 +239,29 @@ export interface SchedulerApiClient {
     input: SchedulerAuthorizationConsumeRequestDto,
   ): Promise<{ authorized: true }>;
   accessManagement(): Promise<SchedulerAccessManagementDto>;
+  userAccessManagement(): Promise<SchedulerUserAccessManagementDto>;
+  createManagedUser(
+    input: SchedulerManagedUserWriteDto,
+  ): Promise<SchedulerManagedUserDto>;
+  updateManagedUser(
+    userId: string,
+    input: SchedulerManagedUserWriteDto,
+  ): Promise<SchedulerManagedUserDto>;
+  deleteManagedUser(userId: string): Promise<{ deleted: true }>;
+  sendManagedUserPasswordReset(
+    userId: string,
+  ): Promise<SchedulerPasswordResetDispatchDto>;
+  confirmManagedUserPasswordReset(
+    input: SchedulerPasswordResetConfirmDto,
+  ): Promise<{ changed: true }>;
+  createManagedRole(
+    input: SchedulerManagedRoleWriteDto,
+  ): Promise<SchedulerManagedPositionDto>;
+  updateManagedRole(
+    roleId: string,
+    input: SchedulerManagedRoleWriteDto,
+  ): Promise<SchedulerManagedPositionDto>;
+  deleteManagedRole(roleId: string): Promise<{ deleted: true }>;
   updatePositionPermissions(
     positionId: string,
     input: {
@@ -229,6 +276,16 @@ export interface SchedulerApiClient {
   ): Promise<SchedulerManagedPositionDto>;
   operationalCandidates(): Promise<SchedulerOperationalCandidatesDto>;
   operationalCatalog(): Promise<SchedulerOperationalCatalogDto>;
+  createServiceCategory(
+    input: SchedulerServiceCategoryWriteDto,
+  ): Promise<SchedulerServiceCategoryDto>;
+  updateServiceCategory(
+    id: string,
+    input: SchedulerServiceCategoryWriteDto,
+  ): Promise<SchedulerServiceCategoryDto>;
+  createService(
+    input: SchedulerServiceCreateDto,
+  ): Promise<SchedulerMutationResultDto>;
   createCommerce(
     input: SchedulerCommerceWriteDto,
   ): Promise<SchedulerCommerceDto>;
@@ -295,6 +352,7 @@ export interface SchedulerApiClient {
     id: string,
     input: SchedulerCustomerFieldDefinitionWriteDto,
   ): Promise<SchedulerCustomerFieldDefinitionDto>;
+  importCustomers(input:{branchId:string;mode:"CHECK"|"COMMIT";rows:Array<{rowNumber:number;input:Omit<SchedulerCustomerWriteDto,"branchId">}>}):Promise<{imported:number;issues:Array<{rowNumber:number;severity:"ERROR";message:string}>}>;
   createCustomer(
     input: SchedulerCustomerWriteDto,
   ): Promise<SchedulerCustomerSummaryDto>;
@@ -360,9 +418,12 @@ export interface SchedulerApiClient {
   ): Promise<SchedulerScheduleBlockDto>;
   cancelScheduleBlock(
     id: string,
-    input: { expectedVersion: number; reason: string },
+    input: SchedulerAppointmentCancelDto,
   ): Promise<SchedulerScheduleBlockDto>;
   administrationCatalog(): Promise<SchedulerAdministrationCatalogDto>;
+  createPackageProfile(
+    input: SchedulerPackageProfileCreateDto,
+  ): Promise<{ id: string; version: number }>;
   updatePackageProfile(
     posPackageId: string,
     input: SchedulerPackageProfileWriteDto,
@@ -429,6 +490,60 @@ export interface SchedulerApiClient {
   ): Promise<{ id: string; status: SchedulerMessageOutboxDto["status"] }>;
   messageOutbox(): Promise<SchedulerMessageOutboxDto[]>;
   retryMessage(id: string): Promise<{ id: string }>;
+  notificationRules(): Promise<SchedulerNotificationRuleDto[]>;
+  createNotificationRule(
+    input: SchedulerNotificationRuleWriteDto,
+  ): Promise<{ id: string; version: number }>;
+  updateNotificationRule(
+    id: string,
+    input: SchedulerNotificationRuleWriteDto,
+  ): Promise<{ id: string; version: number }>;
+  notificationSummary(): Promise<SchedulerNotificationSummaryDto>;
+  requestCustomerPortalAccess(input: {
+    identifier: string;
+  }): Promise<SchedulerCustomerPortalAccessChallengeDto>;
+  verifyCustomerPortalAccess(
+    challengeId: string,
+    input: { code: string },
+  ): Promise<SchedulerCustomerPortalSessionDto>;
+  customerPortalOverview(
+    portalToken: string,
+  ): Promise<SchedulerCustomerPortalOverviewDto>;
+  customerPortalAvailability(
+    portalToken: string,
+    input: {
+      branchId: string;
+      serviceProfileId: string;
+      date: string;
+    },
+  ): Promise<SchedulerCustomerPortalAvailabilitySlotDto[]>;
+  createCustomerPortalAppointment(
+    portalToken: string,
+    input: {
+      branchId: string;
+      serviceProfileId: string;
+      professionalProfileId: string;
+      startsAt: string;
+      repeatAppointmentId?: string | null;
+    },
+  ): Promise<SchedulerCustomerPortalAppointmentDto>;
+  updateCustomerPortalAppointment(
+    portalToken: string,
+    appointmentId: string,
+    input:
+      | { action: "CONFIRM" }
+      | { action: "CANCEL" }
+      | {
+          action: "RESCHEDULE";
+          startsAt: string;
+          professionalProfileId: string;
+        },
+  ): Promise<SchedulerCustomerPortalAppointmentDto>;
+  signCustomerPortalDocument(
+    portalToken: string,
+    documentId: string,
+    input: { signatureName: string },
+  ): Promise<{ id: string; status: "SIGNED"; updatedAt: string }>;
   consentTemplates(): Promise<SchedulerConsentTemplateDto[]>;
   uploadConsentTemplate(
     form: FormData,
@@ -476,6 +591,26 @@ export interface SchedulerApiClient {
       authorizationToken: string;
     },
   ): Promise<{ version: number; updatedAt: string }>;
+  aestheticWorkspace(
+    customerId: string,
+    input: {
+      branchId: string;
+      commerceId: string;
+      authorizationToken: string;
+    },
+  ): Promise<SchedulerAestheticWorkspaceDto>;
+  saveAestheticVisitRecord(
+    customerId: string,
+    recordId: string | null,
+    input: SchedulerAestheticVisitRecordWriteDto,
+    photos?: File[],
+  ): Promise<SchedulerAestheticVisitRecordDto>;
+  auditAestheticExport(customerId:string,recordId:string):Promise<{id:string}>;
+  signAestheticVisitRecord(
+    customerId: string,
+    recordId: string,
+    input: { personalCode: string; expectedVersion: number },
+  ): Promise<SchedulerAestheticVisitRecordDto>;
   surveys(): Promise<SchedulerSurveyDto[]>;
   createSurvey(
     input: SchedulerSurveyWriteDto,
@@ -509,17 +644,17 @@ export interface SchedulerApiClient {
   logout(): void;
 }
 
+export function getSchedulerAccessToken() {
+  return typeof window === "undefined" ? null : window.localStorage.getItem("auth_token");
+}
+
 export function createSchedulerApiClient(
   baseURL: string,
   options: SchedulerApiClientOptions = {},
 ): SchedulerApiClient {
   const storageKey = "auth_token";
   const getAccessToken =
-    options.getAccessToken ??
-    (() =>
-      typeof window === "undefined"
-        ? null
-        : window.localStorage.getItem(storageKey));
+    options.getAccessToken ?? getSchedulerAccessToken;
   const setAccessToken =
     options.setAccessToken ??
     ((token: string | null) => {
@@ -534,13 +669,13 @@ export function createSchedulerApiClient(
   });
   client.interceptors.request.use((config) => {
     const token = getAccessToken();
-    if (token) config.headers["Authorization"] = `Bearer ${token}`;
+    if (token && !config.url?.includes("/customer-portal/")) config.headers["Authorization"] = `Bearer ${token}`;
     return config;
   });
   client.interceptors.response.use(
     (response) => response,
     (error: AxiosError<ApiResponse<unknown>>) => {
-      if (error.response?.status === 401) setAccessToken(null);
+      if (error.response?.status === 401 && !error.config?.url?.includes("/customer-portal/")) setAccessToken(null);
       return Promise.reject(error);
     },
   );
@@ -549,10 +684,14 @@ export function createSchedulerApiClient(
   ): Promise<T> => (await request).data.data;
 
   return {
+    async completeStaffVerification(ticket) {
+      const login=await data<{token:string}>(client.post("/api/scheduler/access/login/verify",{token:ticket}));setAccessToken(login.token);
+    },
     async login(email, password) {
-      const login = await data<{ token: string }>(
-        client.post("/api/auth/login", { email, password }),
+      const login = await data<{ token?: string; verificationRequired?: boolean }>(
+        client.post(options.staffLoginPath??"/api/auth/login", { email, password }),
       );
+      if(!login.token)throw new Error(login.verificationRequired?"Revisa tu correo para completar el acceso.":"No se pudo iniciar sesión.");
       setAccessToken(login.token);
       try {
         return await data<SchedulerBootstrapDto>(
@@ -575,6 +714,42 @@ export function createSchedulerApiClient(
       data(client.post("/api/scheduler/authorizations/consume", input)),
     accessManagement: () =>
       data<SchedulerAccessManagementDto>(client.get("/api/scheduler/access")),
+    userAccessManagement: () =>
+      data<SchedulerUserAccessManagementDto>(
+        client.get("/api/scheduler/access/users"),
+      ),
+    createManagedUser: (input) =>
+      data<SchedulerManagedUserDto>(
+        client.post("/api/scheduler/access/users", input),
+      ),
+    updateManagedUser: (userId, input) =>
+      data<SchedulerManagedUserDto>(
+        client.put(`/api/scheduler/access/users/${userId}`, input),
+      ),
+    deleteManagedUser: (userId) =>
+      data<{ deleted: true }>(
+        client.delete(`/api/scheduler/access/users/${userId}`),
+      ),
+    sendManagedUserPasswordReset: (userId) =>
+      data<SchedulerPasswordResetDispatchDto>(
+        client.post(`/api/scheduler/access/users/${userId}/password-reset`),
+      ),
+    confirmManagedUserPasswordReset: (input) =>
+      data<{ changed: true }>(
+        client.post("/api/scheduler/access/password-reset/confirm", input),
+      ),
+    createManagedRole: (input) =>
+      data<SchedulerManagedPositionDto>(
+        client.post("/api/scheduler/access/roles", input),
+      ),
+    updateManagedRole: (roleId, input) =>
+      data<SchedulerManagedPositionDto>(
+        client.put(`/api/scheduler/access/roles/${roleId}`, input),
+      ),
+    deleteManagedRole: (roleId) =>
+      data<{ deleted: true }>(
+        client.delete(`/api/scheduler/access/roles/${roleId}`),
+      ),
     updatePositionPermissions: (positionId, input) =>
       data<SchedulerManagedPositionDto>(
         client.put(
@@ -595,6 +770,18 @@ export function createSchedulerApiClient(
     operationalCatalog: () =>
       data<SchedulerOperationalCatalogDto>(
         client.get("/api/scheduler/operations/catalog"),
+      ),
+    createServiceCategory: (input) =>
+      data<SchedulerServiceCategoryDto>(
+        client.post("/api/scheduler/operations/service-categories", input),
+      ),
+    updateServiceCategory: (id, input) =>
+      data<SchedulerServiceCategoryDto>(
+        client.put(`/api/scheduler/operations/service-categories/${id}`, input),
+      ),
+    createService: (input) =>
+      data<SchedulerMutationResultDto>(
+        client.post("/api/scheduler/operations/services", input),
       ),
     createCommerce: (input) =>
       data(client.post("/api/scheduler/operations/commerces", input)),
@@ -664,6 +851,7 @@ export function createSchedulerApiClient(
       data<SchedulerCustomerFieldDefinitionDto>(
         client.put(`/api/scheduler/clients/field-definitions/${id}`, input),
       ),
+    importCustomers:(input)=> data<{imported:number;issues:Array<{rowNumber:number;severity:"ERROR";message:string}>}>(client.post("/api/scheduler/clients/import",input)),
     createCustomer: (input) =>
       data<SchedulerCustomerSummaryDto>(
         client.post("/api/scheduler/clients", input),
@@ -749,6 +937,10 @@ export function createSchedulerApiClient(
     administrationCatalog: () =>
       data<SchedulerAdministrationCatalogDto>(
         client.get("/api/scheduler/administration/catalog"),
+      ),
+    createPackageProfile: (input) =>
+      data<{ id: string; version: number }>(
+        client.post("/api/scheduler/administration/packages", input),
       ),
     updatePackageProfile: (posPackageId, input) =>
       data<{ id: string; version: number }>(
@@ -848,6 +1040,68 @@ export function createSchedulerApiClient(
       data<{ id: string }>(
         client.post(`/api/scheduler/communications/outbox/${id}/retry`),
       ),
+    notificationRules: () =>
+      data<SchedulerNotificationRuleDto[]>(
+        client.get("/api/scheduler/communications/rules"),
+      ),
+    createNotificationRule: (input) =>
+      data<{ id: string; version: number }>(
+        client.post("/api/scheduler/communications/rules", input),
+      ),
+    updateNotificationRule: (id, input) =>
+      data<{ id: string; version: number }>(
+        client.put(`/api/scheduler/communications/rules/${id}`, input),
+      ),
+    notificationSummary: () =>
+      data<SchedulerNotificationSummaryDto>(
+        client.get("/api/scheduler/communications/summary"),
+      ),
+    requestCustomerPortalAccess: (input) =>
+      data<SchedulerCustomerPortalAccessChallengeDto>(
+        client.post("/api/scheduler/customer-portal/access", input),
+      ),
+    verifyCustomerPortalAccess: (challengeId, input) =>
+      data<SchedulerCustomerPortalSessionDto>(
+        client.post(
+          `/api/scheduler/customer-portal/access/${challengeId}/verify`,
+          input,
+        ),
+      ),
+    customerPortalOverview: (portalToken) =>
+      data<SchedulerCustomerPortalOverviewDto>(
+        client.get("/api/scheduler/customer-portal/overview", {
+          headers: { "X-Customer-Portal-Token": portalToken },
+        }),
+      ),
+    customerPortalAvailability: (portalToken, input) =>
+      data<SchedulerCustomerPortalAvailabilitySlotDto[]>(
+        client.get("/api/scheduler/customer-portal/availability", {
+          params: input,
+          headers: { "X-Customer-Portal-Token": portalToken },
+        }),
+      ),
+    createCustomerPortalAppointment: (portalToken, input) =>
+      data<SchedulerCustomerPortalAppointmentDto>(
+        client.post("/api/scheduler/customer-portal/appointments", input, {
+          headers: { "X-Customer-Portal-Token": portalToken },
+        }),
+      ),
+    updateCustomerPortalAppointment: (portalToken, appointmentId, input) =>
+      data<SchedulerCustomerPortalAppointmentDto>(
+        client.put(
+          `/api/scheduler/customer-portal/appointments/${appointmentId}`,
+          input,
+          { headers: { "X-Customer-Portal-Token": portalToken } },
+        ),
+      ),
+    signCustomerPortalDocument: (portalToken, documentId, input) =>
+      data<{ id: string; status: "SIGNED"; updatedAt: string }>(
+        client.post(
+          `/api/scheduler/customer-portal/documents/${documentId}/sign`,
+          input,
+          { headers: { "X-Customer-Portal-Token": portalToken } },
+        ),
+      ),
     consentTemplates: () =>
       data<SchedulerConsentTemplateDto[]>(
         client.get("/api/scheduler/documents/consent-templates"),
@@ -907,6 +1161,35 @@ export function createSchedulerApiClient(
     updateMedicalRecord: (customerId, input) =>
       data<{ version: number; updatedAt: string }>(
         client.put(`/api/scheduler/medical-records/${customerId}`, input),
+      ),
+    aestheticWorkspace: (customerId, input) =>
+      data<SchedulerAestheticWorkspaceDto>(
+        client.get(`/api/scheduler/aesthetic-records/${customerId}`, {
+          params: { branchId: input.branchId, commerceId: input.commerceId },
+          headers: {
+            "x-scheduler-authorization": input.authorizationToken,
+          },
+        }),
+      ),
+    saveAestheticVisitRecord: (customerId, recordId, input, photos) => {
+      let payload: SchedulerAestheticVisitRecordWriteDto | FormData = input;
+      if (photos?.length) {
+        const form = new FormData();form.set("metadata",JSON.stringify(input));
+        for(const photo of photos) form.append("photos",photo);
+        payload=form;
+      }
+      const config = photos?.length ? {headers:{"Content-Type":"multipart/form-data"},timeout:90000} : {};
+      return data<SchedulerAestheticVisitRecordDto>(recordId
+        ? client.put(`/api/scheduler/aesthetic-records/${customerId}/${recordId}`,payload,config)
+        : client.post(`/api/scheduler/aesthetic-records/${customerId}`,payload,config));
+    },
+    auditAestheticExport: (customerId,id)=>data(client.post(`/api/scheduler/aesthetic-records/${customerId}/${id}/export`)),
+    signAestheticVisitRecord: (customerId, recordId, input) =>
+      data<SchedulerAestheticVisitRecordDto>(
+        client.post(
+          `/api/scheduler/aesthetic-records/${customerId}/${recordId}/sign`,
+          input,
+        ),
       ),
     surveys: () =>
       data<SchedulerSurveyDto[]>(client.get("/api/scheduler/surveys")),

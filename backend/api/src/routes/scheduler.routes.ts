@@ -1,3 +1,9 @@
+import {
+  mountAesthetic,
+  mountPhotoDownloads,
+} from "./scheduler-aesthetic.routes";
+import { mountNotificationRules } from "../services/scheduler-notification-rules";
+import schedulerPortalRoutes from "./scheduler-portal.routes";
 import bcrypt from "bcryptjs";
 import { Prisma } from "@prisma/client";
 import { Router, type Router as ExpressRouter } from "express";
@@ -12,7 +18,11 @@ import {
   type SchedulerPermissionDto,
   type SchedulerScreenKey,
 } from "@cosmetics/types";
-import { authMiddleware } from "../middlewares/auth.middleware";
+import {
+  mountStaffManagement,
+  mountStaffPublic,
+  schedulerAuthentication,
+} from "./scheduler-staff.routes";
 import { prisma } from "../prisma/client";
 import {
   issueSchedulerAuthorization,
@@ -25,6 +35,7 @@ import {
   toSchedulerBootstrap,
   writeSchedulerAudit,
 } from "../services/scheduler-access";
+import schedulerWorkspaceRoutes from "./scheduler-workspace.routes";
 import schedulerOperationsRoutes from "./scheduler-operations.routes";
 import schedulerCustomersRoutes from "./scheduler-customers.routes";
 import schedulerAppointmentsRoutes from "./scheduler-appointments.routes";
@@ -100,7 +111,14 @@ const authorizationConsumeSchema = authorizationSchema
     token: z.string().min(32).max(128),
   });
 
-router.use(authMiddleware);
+router.use("/customer-portal", schedulerPortalRoutes);
+mountStaffPublic(router);
+mountPhotoDownloads(router);
+router.use(schedulerAuthentication);
+mountStaffManagement(router);
+mountNotificationRules(router);
+mountAesthetic(router);
+router.use("/workspace", schedulerWorkspaceRoutes);
 router.use("/operations", schedulerOperationsRoutes);
 router.use("/clients", schedulerCustomersRoutes);
 router.use("/administration", schedulerAdministrationRoutes);
@@ -152,11 +170,17 @@ router.put("/security/secondary-secret", async (req, res) => {
     }
     const user = await prisma.usuario.findUnique({
       where: { id: access.userId },
-      select: { passwordHash: true },
+      select: {
+        passwordHash: true,
+        agendaAccess: { select: { passwordHash: true } },
+      },
     });
     const passwordValid = Boolean(
       user &&
-      (await bcrypt.compare(parsed.data.currentPassword, user.passwordHash)),
+      (await bcrypt.compare(
+        parsed.data.currentPassword,
+        user.agendaAccess?.passwordHash ?? user.passwordHash,
+      )),
     );
     if (!passwordValid) {
       await writeSchedulerAudit({
@@ -654,7 +678,7 @@ function toPermissionDto(permission: {
   };
 }
 
-function toManagedPosition(position: {
+export function toManagedPosition(position: {
   id: string;
   nombre: string;
   activo: boolean;

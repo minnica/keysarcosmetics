@@ -1,3 +1,9 @@
+import {
+  endpoint,
+  ensureCommerce,
+  branchIds,
+  insist,
+} from "../services/scheduler-workspace";
 import { Prisma } from "@prisma/client";
 import {
   Router,
@@ -58,6 +64,10 @@ const effectiveRange = {
 };
 const packageSchema = z
   .object({
+    name: z.string().trim().min(2).max(160).optional(),
+    sku: id.optional(),
+    price: money.optional(),
+    kind: z.enum(["PACKAGE", "MEMBERSHIP"]).optional(),
     commerceId: id,
     acceptsOnline: z.boolean(),
     simultaneous: z.boolean(),
@@ -377,6 +387,9 @@ async function authorizedBranchProfiles(
 function mapPackage(row: {
   id: string;
   posPackageId: string;
+  kind: string;
+  displayName: string | null;
+  schedulerPrice: Prisma.Decimal | null;
   commerceId: string;
   acceptsOnline: boolean;
   simultaneous: boolean;
@@ -403,10 +416,11 @@ function mapPackage(row: {
   return {
     id: row.id,
     posPackageId: row.posPackageId,
+    kind: row.kind === "MEMBERSHIP" ? "MEMBERSHIP" : "PACKAGE",
     commerceId: row.commerceId,
-    name: row.posPackage.name,
+    name: row.displayName ?? row.posPackage.name,
     sku: row.posPackage.sku,
-    price: row.posPackage.price.toFixed(2),
+    price: (row.schedulerPrice ?? row.posPackage.price).toFixed(2),
     posStatus: row.posPackage.status,
     acceptsOnline: row.acceptsOnline,
     simultaneous: row.simultaneous,
@@ -804,6 +818,9 @@ router.put(
       const range = parseSchedulerEffectiveRange(input);
       const row = await prisma.$transaction(async (tx) => {
         const profileData = {
+          kind: input.kind,
+          displayName: input.name,
+          schedulerPrice: input.price,
           commerceId: input.commerceId,
           acceptsOnline: input.acceptsOnline,
           simultaneous: input.simultaneous,
@@ -2077,4 +2094,100 @@ router.get("/pos-references", async (req, res) => {
   }
 });
 
+endpoint(
+  router,
+  "post",
+  "/packages",
+  "scheduler/administration/services",
+  "ADMIN",
+  async (ctx) => {
+    const input = packageSchema.parse(ctx.req.body);
+    insist(
+      input.name && input.price && input.kind,
+      400,
+      "Nombre, tipo y precio son obligatorios.",
+    );
+    await ensureCommerce(ctx.tx, ctx.access, input.commerceId);
+    const branches = [...new Set(input.branchProfileIds)];
+    const count = await ctx.tx.schedulerBranchProfile.count({
+      where: {
+        id: { in: branches },
+        branchId: { in: branchIds(ctx.access) },
+        active: true,
+        commerceId: input.commerceId,
+      },
+    });
+    insist(
+      count === branches.length,
+      403,
+      "Las sucursales están fuera del comercio.",
+    );
+    const ids = input.serviceLines.map((l) => l.serviceProfileId);
+    const services = await ctx.tx.schedulerServiceProfile.findMany({
+      where: { id: { in: ids }, active: true },
+      include: { branchAssignments: { where: { active: true } } },
+    });
+    insist(
+      services.length === ids.length &&
+        services.every((s) =>
+          branches.every((b) =>
+            s.branchAssignments.some((a) => a.branchProfileId === b),
+          ),
+        ),
+      400,
+      "Cada servicio debe estar habilitado en todas las sucursales.",
+    );
+    const prefix = input.kind === "PACKAGE" ? "PAQ" : "MEM";
+    await ctx.tx
+      .$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${"scheduler-sku:" + prefix},0))`;
+    const skus = await ctx.tx.posPackage.findMany({
+      where: { sku: { startsWith: prefix + "-" } },
+      select: { sku: true },
+    });
+    const seq =
+      skus.reduce((n, i) => Math.max(n, Number(i.sku.slice(4)) || 0), 0) + 1;
+    const pos = await ctx.tx.posPackage.create({
+      data: {
+        sku: prefix + "-" + String(seq).padStart(4, "0"),
+        name: input.name,
+        price: input.price,
+        status: "DRAFT",
+        lines: {
+          create: input.serviceLines.map((l) => ({
+            itemId: services.find((s) => s.id === l.serviceProfileId)!
+              .catalogItemId,
+            quantity: l.quantity,
+          })),
+        },
+      },
+    });
+    const row = await ctx.tx.schedulerPackageProfile.create({
+      data: {
+        posPackageId: pos.id,
+        commerceId: input.commerceId,
+        kind: input.kind,
+        acceptsOnline: input.acceptsOnline,
+        simultaneous: input.simultaneous,
+        sessions: input.sessions,
+        active: input.active,
+        ...parseSchedulerEffectiveRange(input),
+        branchAssignments: {
+          create: branches.map((branchProfileId) => ({ branchProfileId })),
+        },
+        serviceLines: {
+          create: input.serviceLines.map((l) => ({
+            ...l,
+            priceOverride: l.priceOverride ?? null,
+          })),
+        },
+      },
+    });
+    return {
+      id: row.id,
+      posPackageId: pos.id,
+      sku: pos.sku,
+      version: row.version,
+    };
+  },
+);
 export default router;

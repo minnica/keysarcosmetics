@@ -43,6 +43,7 @@ interface DataTableProps<TData, TValue> {
   emptyMessage?: string
   searchPlaceholder?: string
   pageSize?: number
+  pageSizes?: readonly number[]
   labels?: DataTableLabels
 }
 
@@ -52,6 +53,7 @@ export function DataTable<TData, TValue>({
   emptyMessage = 'Sin resultados.',
   searchPlaceholder = 'Buscar...',
   pageSize = 20,
+  pageSizes,
   labels,
 }: DataTableProps<TData, TValue>) {
   const [sorting, setSorting] = useState<SortingState>([])
@@ -79,6 +81,9 @@ export function DataTable<TData, TValue>({
     table.setPageIndex(0)
   }
 
+  const sizeOptions = pageSizes
+    ? [...pageSizes.map(size => ({ label: String(size), value: String(size) })), { label: 'Todos', value: 'all' }]
+    : PAGE_SIZE_OPTIONS
   const pageCount = table.getPageCount()
   const pageIndex = table.getState().pagination.pageIndex
   const totalFiltered = table.getFilteredRowModel().rows.length
@@ -112,7 +117,7 @@ export function DataTable<TData, TValue>({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {PAGE_SIZE_OPTIONS.map((opt) => (
+              {sizeOptions.map((opt) => (
                 <SelectItem key={opt.value} value={opt.value}>
                   {opt.value === 'all' ? allLabel : opt.label}
                 </SelectItem>

@@ -12,6 +12,7 @@ export type BookingChannel = "web" | "marketplace" | "charly" | "walk-in";
 export type BookingPurchaseType = "cash" | "layaway" | "settlement";
 
 export type BookingStatusColors = Record<BookingStatus, string>;
+export type BookingStatusLabels = Record<BookingStatus, string>;
 
 export interface CommerceOption {
   id: string;
@@ -28,8 +29,11 @@ export interface Professional {
   id: string;
   entityId?: string;
   kind?: "PROFESSIONAL" | "RESOURCE";
+  resourceKind?: "ROOM" | "EQUIPMENT" | "STATION" | "OTHER";
+  capacity?: number;
   commerceIds: string[];
   branchIds: string[];
+  branchName?: string;
   name: string;
   shortName: string;
   avatar: string;

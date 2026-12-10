@@ -1,7 +1,7 @@
 'use client'
 
-import { Badge, Calendar, Card, CardContent, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@cosmetics/ui'
-import { CalendarDays, ChevronLeft, ChevronRight, List, PanelLeftClose, Search } from 'lucide-react'
+import { Badge, Calendar, Card, CardContent, Popover, PopoverContent, PopoverTrigger, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@cosmetics/ui'
+import { Building2, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, DoorOpen, List, PanelLeftClose, Search, UserRound } from 'lucide-react'
 import { addMonths, format, subMonths } from 'date-fns'
 import { es } from 'date-fns/locale'
 import {
@@ -12,6 +12,7 @@ import {
   type Professional,
 } from '@/lib/scheduler-presentation'
 import { SchedulerAvatar } from './SchedulerAvatar'
+import type { SchedulerAgendaColumnMode } from '@/lib/scheduler-agenda-layout'
 
 export type SchedulerDisplayMode = 'calendar' | 'list'
 
@@ -20,9 +21,12 @@ interface SchedulerSidebarProps {
   selectedCommerce: string
   onCommerceChange: (value: string) => void
   branches: BranchOption[]
-  selectedBranch: string
-  onBranchChange: (value: string) => void
+  selectedBranchIds: string[]
+  availableBranchIds: string[]
+  onBranchSelectionChange: (value: string[]) => void
   visibleProfessionalCount: number
+  columnMode: SchedulerAgendaColumnMode
+  onColumnModeChange: (mode: SchedulerAgendaColumnMode) => void
   professionals: Professional[]
   selectedProfessionalIds: string[]
   onToggleProfessional: (professionalId: string) => void
@@ -48,9 +52,12 @@ export function SchedulerSidebar({
   selectedCommerce,
   onCommerceChange,
   branches,
-  selectedBranch,
-  onBranchChange,
+  selectedBranchIds,
+  availableBranchIds,
+  onBranchSelectionChange,
   visibleProfessionalCount,
+  columnMode,
+  onColumnModeChange,
   professionals,
   selectedProfessionalIds,
   onToggleProfessional,
@@ -71,47 +78,52 @@ export function SchedulerSidebar({
   onCollapse,
 }: SchedulerSidebarProps) {
   return (
-    <div className="min-h-full bg-[linear-gradient(180deg,rgba(255,251,247,0.96)_0%,rgba(245,239,232,0.92)_100%)] backdrop-blur">
-      <div className="flex min-h-full flex-col px-4 pb-5 pt-4">
-        <div className="mb-4">
+    <div className="scheduler-sidebar-root min-h-full bg-[linear-gradient(180deg,rgba(255,251,247,0.96)_0%,rgba(245,239,232,0.92)_100%)] backdrop-blur">
+      <div className="scheduler-sidebar-inner flex min-h-full flex-col px-4 pb-5 pt-4">
+        <div className="scheduler-sidebar-intro mb-4">
           <p className="label-caps">Vista y recursos</p>
           <p className="mt-1 text-sm text-slate-500">Define qué quieres ver en la agenda.</p>
         </div>
 
-        <div className="mb-5 flex items-center gap-2 rounded-[20px] border border-[rgba(236,209,200,0.82)] bg-white p-1.5 shadow-sm">
-          <button
-            aria-label="Ver agenda como calendario"
-            aria-pressed={displayMode === 'calendar'}
-            className={`flex h-11 flex-1 items-center justify-center gap-2 rounded-[15px] text-sm font-semibold transition ${
-              displayMode === 'calendar'
-                ? 'bg-[var(--scheduler-ink-strong)] text-white shadow-sm'
-                : 'text-slate-500 hover:bg-[var(--scheduler-accent-soft)]'
-            }`}
-            onClick={() => onDisplayModeChange('calendar')}
-            type="button"
-          >
-            <CalendarDays className="h-5 w-5" />
-            Calendario
-          </button>
-          <button
-            aria-label="Ver agenda como lista"
-            aria-pressed={displayMode === 'list'}
-            className={`flex h-11 flex-1 items-center justify-center gap-2 rounded-[15px] text-sm font-semibold transition ${
-              displayMode === 'list'
-                ? 'bg-[var(--scheduler-ink-strong)] text-white shadow-sm'
-                : 'text-slate-500 hover:bg-[var(--scheduler-accent-soft)]'
-            }`}
-            onClick={() => onDisplayModeChange('list')}
-            type="button"
-          >
-            <List className="h-5 w-5" />
-            Lista
-          </button>
+        <div className="scheduler-sidebar-view-row mb-5 flex items-center justify-between gap-3">
+          <div className="scheduler-sidebar-view-toggle inline-flex items-center gap-1 rounded-[18px] border border-[rgba(236,209,200,0.82)] bg-white p-1 shadow-sm">
+            <button
+              aria-label="Ver agenda como calendario"
+              aria-pressed={displayMode === 'calendar'}
+              className={`flex h-10 w-12 items-center justify-center rounded-[13px] transition ${
+                displayMode === 'calendar'
+                  ? 'bg-[var(--scheduler-ink-strong)] text-white shadow-sm'
+                  : 'text-slate-500 hover:bg-[var(--scheduler-accent-soft)]'
+              }`}
+              onClick={() => onDisplayModeChange('calendar')}
+              title="Calendario"
+              type="button"
+            >
+              <CalendarDays className="h-5 w-5" />
+              <span className="sr-only">Calendario</span>
+            </button>
+            <button
+              aria-label="Ver agenda como lista"
+              aria-pressed={displayMode === 'list'}
+              className={`flex h-10 w-12 items-center justify-center rounded-[13px] transition ${
+                displayMode === 'list'
+                  ? 'bg-[var(--scheduler-ink-strong)] text-white shadow-sm'
+                  : 'text-slate-500 hover:bg-[var(--scheduler-accent-soft)]'
+              }`}
+              onClick={() => onDisplayModeChange('list')}
+              title="Lista"
+              type="button"
+            >
+              <List className="h-5 w-5" />
+              <span className="sr-only">Lista</span>
+            </button>
+          </div>
           {onCollapse ? (
             <button
               aria-label="Ocultar panel de recursos"
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[15px] text-slate-400 transition hover:bg-[var(--scheduler-accent-soft)] hover:text-slate-700"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[rgba(236,209,200,0.82)] bg-white text-slate-400 shadow-sm transition hover:bg-[var(--scheduler-accent-soft)] hover:text-slate-700"
               onClick={onCollapse}
+              title="Ocultar panel"
               type="button"
             >
               <PanelLeftClose className="h-5 w-5" />
@@ -139,52 +151,153 @@ export function SchedulerSidebar({
               </div>
 
               <div>
-                <label className="scheduler-label">Sucursal</label>
-              <Select value={selectedBranch} onValueChange={onBranchChange}>
-                <SelectTrigger className="scheduler-select">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent className="scheduler-select-content max-h-[220px]">
-                  {branches.map((branch) => (
-                    <SelectItem key={branch.id} className="scheduler-select-item" value={branch.id}>
-                      {branch.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                <label className="scheduler-label">Sucursales visibles</label>
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <button
+                      className="scheduler-select flex w-full items-center justify-between px-4 text-left"
+                      type="button"
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <Building2 className="h-4 w-4 shrink-0 text-[#ad8b67]" />
+                        <span className="truncate">
+                          {selectedBranchIds.length === branches.length
+                            ? `Todas (${branches.length})`
+                            : `${selectedBranchIds.length} seleccionadas`}
+                        </span>
+                      </span>
+                      <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent
+                    align="start"
+                    className="w-[270px] rounded-[22px] border-[#e4d8cd] bg-white p-3 shadow-[0_20px_54px_rgba(38,54,73,0.16)]"
+                  >
+                    <div className="grid grid-cols-2 gap-2 border-b border-[#eee6df] pb-3">
+                      <button
+                        className="rounded-xl bg-[#263649] px-3 py-2 text-xs font-semibold text-white"
+                        onClick={() =>
+                          onBranchSelectionChange(branches.map((branch) => branch.id))
+                        }
+                        type="button"
+                      >
+                        Todas
+                      </button>
+                      <button
+                        className="rounded-xl border border-[#dfd5cc] bg-[#fbf8f4] px-3 py-2 text-xs font-semibold text-[#8e6c4b]"
+                        onClick={() =>
+                          onBranchSelectionChange(
+                            availableBranchIds.length
+                              ? availableBranchIds
+                              : selectedBranchIds,
+                          )
+                        }
+                        type="button"
+                      >
+                        Disponibles
+                      </button>
+                    </div>
+                    <div className="mt-2 space-y-1">
+                      {branches.map((branch) => {
+                        const selected = selectedBranchIds.includes(branch.id)
+                        const available = availableBranchIds.includes(branch.id)
+                        return (
+                          <button
+                            key={branch.id}
+                            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition hover:bg-[#f8f2ec]"
+                            onClick={() => {
+                              const next = selected
+                                ? selectedBranchIds.filter((id) => id !== branch.id)
+                                : [...selectedBranchIds, branch.id]
+                              if (next.length) onBranchSelectionChange(next)
+                            }}
+                            type="button"
+                          >
+                            <span
+                              className={
+                                selected
+                                  ? "flex h-5 w-5 items-center justify-center rounded-md bg-[#263649] text-white"
+                                  : "flex h-5 w-5 items-center justify-center rounded-md border border-[#d8ccc1] bg-white"
+                              }
+                            >
+                              {selected ? <Check className="h-3.5 w-3.5" /> : null}
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-sm font-semibold text-[#364152]">
+                                {branch.name}
+                              </span>
+                              <span className={available ? "text-[0.68rem] text-emerald-600" : "text-[0.68rem] text-slate-400"}>
+                                {available ? "Disponible en la fecha" : "Sin horario en la fecha"}
+                              </span>
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </PopoverContent>
+                </Popover>
+                <p className="mt-2 text-xs leading-5 text-slate-400">
+                  Puedes combinar varias; las columnas indican su sucursal.
+                </p>
               </div>
             </div>
 
-            <div className="scheduler-sidebar-card">
-              <div className="mb-3 flex items-center justify-between">
+            <div className="scheduler-sidebar-card !p-3">
+              <div className="mb-2 flex items-center justify-between">
                 <div>
-                  <label className="scheduler-label !mb-0">Recursos de agenda</label>
-                  <p className="mt-1 text-[0.78rem] uppercase tracking-[0.14em] text-slate-500">Profesionales y espacios</p>
+                  <label className="scheduler-label !mb-0">Columnas de agenda</label>
+                  <p className="mt-1 text-[0.78rem] uppercase tracking-[0.14em] text-slate-500">Elige cabinas o especialistas</p>
                 </div>
                 <Badge className="rounded-full border-0 bg-[rgba(195,165,131,0.12)] px-3 py-1 text-xs font-semibold text-[var(--scheduler-accent-strong)]">
                   {visibleProfessionalCount} visibles
                 </Badge>
               </div>
 
-              <div className="mb-3 flex items-center gap-2 rounded-[18px] border border-[rgba(236,209,200,0.92)] bg-[rgba(248,244,239,0.92)] px-3 py-3">
+              <div className="mb-2 grid grid-cols-2 gap-1 rounded-[14px] border border-[rgba(236,209,200,0.92)] bg-[rgba(248,244,239,0.92)] p-1">
+                {([
+                  ["CABINS", "Cabinas"],
+                  ["SPECIALISTS", "Especialistas"],
+                ] as const).map(([value, label]) => (
+                  <button
+                    aria-pressed={columnMode === value}
+                    className={
+                      columnMode === value
+                        ? "rounded-[10px] bg-[#263649] px-2 py-1.5 text-[0.68rem] font-semibold text-white shadow-sm"
+                        : "rounded-[10px] px-2 py-1.5 text-[0.68rem] font-semibold text-slate-500 transition hover:bg-white"
+                    }
+                    key={value}
+                    onClick={() => onColumnModeChange(value)}
+                    type="button"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="mb-2 flex items-center gap-2 rounded-[14px] border border-[rgba(236,209,200,0.92)] bg-[rgba(248,244,239,0.92)] px-3 py-2">
                 <Search className="h-4 w-4 text-slate-400" />
                 <input
                   className="w-full border-0 bg-transparent text-sm text-slate-600 outline-none placeholder:text-slate-400"
-                  placeholder="Buscar profesional o recurso"
+                  placeholder={columnMode === "CABINS" ? "Buscar cabina" : "Buscar especialista"}
                   value={professionalQuery}
                   onChange={(event) => onProfessionalQueryChange(event.target.value)}
                 />
               </div>
 
-              <div className="space-y-2.5">
+              <div className="space-y-1.5">
                 {professionals.map((professional) => {
                   const isSelected = selectedProfessionalIds.includes(professional.id)
+                  const detailLabel = `${
+                    professional.kind === 'RESOURCE'
+                      ? `${professional.resourceKind === "ROOM" ? "Cabina" : "Recurso"}${professional.capacity ? ` · ${professional.capacity} ${professional.capacity === 1 ? "persona" : "personas"}` : ""}`
+                      : 'Especialista'
+                  }${professional.branchName ? ` · ${professional.branchName}` : ""}`
 
                   return (
                     <button
                       key={professional.id}
                       className={[
-                        'flex w-full items-center gap-3 rounded-[20px] border px-3 py-2.5 text-left transition-all duration-200',
+                        'flex min-h-[54px] w-full items-center gap-2.5 rounded-[16px] border px-2.5 py-2 text-left transition-all duration-200',
                         isSelected
                           ? 'border-[rgba(195,165,131,0.34)] bg-[linear-gradient(135deg,rgba(244,234,221,0.95),rgba(255,255,255,0.98))] shadow-[0_12px_28px_rgba(195,165,131,0.12)]'
                           : 'border-[rgba(236,209,200,0.8)] bg-white hover:border-[rgba(195,165,131,0.32)] hover:shadow-sm',
@@ -195,22 +308,27 @@ export function SchedulerSidebar({
                       <SchedulerAvatar
                         accent={professional.accent}
                         avatar={professional.avatar}
+                        className="!h-9 !w-9 !shrink-0 !rounded-xl"
+                        imageClassName="!h-9 !w-9 !rounded-xl"
                         name={professional.name}
                         shortName={professional.shortName}
                       />
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-[0.94rem] font-semibold tracking-[-0.02em] text-slate-800">{professional.name}</p>
-                        <p className="text-[0.92rem] text-slate-400">
-                          {professional.kind === 'RESOURCE' ? 'Recurso físico' : 'Profesional'}
+                        <p className="truncate text-[0.84rem] font-semibold leading-tight tracking-[-0.02em] text-slate-800" title={professional.name}>{professional.name}</p>
+                        <p className="mt-1 flex min-w-0 items-center gap-1 text-[0.69rem] leading-none text-slate-400">
+                          {professional.kind === 'RESOURCE' ? <DoorOpen className="h-3 w-3 shrink-0" /> : <UserRound className="h-3 w-3 shrink-0" />}
+                          <span className="truncate" title={detailLabel}>
+                            {detailLabel}
+                          </span>
                         </p>
                       </div>
-                      <div className={isSelected ? 'h-3 w-3 rounded-full bg-[var(--scheduler-accent)]' : 'h-3 w-3 rounded-full bg-slate-200'} />
+                      <div className={isSelected ? 'h-2.5 w-2.5 shrink-0 rounded-full bg-[var(--scheduler-accent)]' : 'h-2.5 w-2.5 shrink-0 rounded-full bg-slate-200'} />
                     </button>
                   )
                 })}
                 {professionals.length === 0 ? (
                   <div className="rounded-[22px] border border-dashed border-[rgba(236,209,200,0.92)] bg-[rgba(248,244,239,0.7)] px-4 py-5 text-sm text-slate-500">
-                    No hay profesionales ni recursos disponibles en esta sucursal. Revisa sus asignaciones o tus permisos.
+                    No hay columnas disponibles para esta selección. Revisa las cabinas de la sucursal, las asignaciones de especialistas o tus permisos.
                   </div>
                 ) : null}
               </div>
