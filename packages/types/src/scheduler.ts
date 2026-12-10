@@ -51,6 +51,8 @@ export const SCHEDULER_AUTHORIZATION_PURPOSES = [
   "SENSITIVE_EXPORT",
   "MEDICAL_RECORD_VIEW",
   "MEDICAL_RECORD_EDIT",
+  "AESTHETIC_RECORD_VIEW",
+  "AESTHETIC_RECORD_EDIT",
   "PRIVATE_DOCUMENT_DOWNLOAD",
   "MEDICAL_DOCUMENT_DOWNLOAD",
 ] as const;
@@ -132,11 +134,77 @@ export interface SchedulerAuthorizationConsumeRequestDto {
 export interface SchedulerManagedPositionDto {
   id: string;
   name: string;
+  description?: string | null;
   active: boolean;
   canManageSchedulerAccess: boolean;
   selfProfessionalOnly: boolean;
   branchIds: string[];
   permissions: SchedulerPermissionDto[];
+  version?: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SchedulerManagedRoleWriteDto {
+  name: string;
+  description?: string | null;
+  active: boolean;
+  canManageSchedulerAccess: boolean;
+  selfProfessionalOnly: boolean;
+  branchIds: string[];
+  permissions: SchedulerPermissionDto[];
+  expectedVersion?: number;
+}
+
+export interface SchedulerManagedUserDto {
+  id: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string | null;
+  roleId: string;
+  roleName: string;
+  branchIds: string[];
+  active: boolean;
+  twoFactorEnabled: boolean;
+  passwordResetSentAt: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SchedulerManagedUserWriteDto {
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone?: string | null;
+  roleId: string;
+  branchIds: string[];
+  active: boolean;
+  twoFactorEnabled: boolean;
+  expectedVersion?: number;
+}
+
+export interface SchedulerPasswordResetDispatchDto {
+  userId: string;
+  email: string;
+  sentAt: string;
+  delivery: "QUEUED" | "SENT";
+  previewUrl?: string;
+}
+
+export interface SchedulerPasswordResetConfirmDto {
+  token: string;
+  password: string;
+  passwordConfirmation: string;
+}
+
+export interface SchedulerUserAccessManagementDto {
+  users: SchedulerManagedUserDto[];
+  roles: SchedulerManagedPositionDto[];
+  branches: SchedulerAuthorizedBranchDto[];
+  screens: readonly SchedulerScreenKey[];
+  capabilities: readonly SchedulerCapability[];
 }
 
 export interface SchedulerAccessManagementDto {
@@ -165,6 +233,10 @@ export const SCHEDULER_RESOURCE_KINDS = [
 ] as const;
 export type SchedulerResourceKind = (typeof SCHEDULER_RESOURCE_KINDS)[number];
 export type SchedulerServiceMode = "INDIVIDUAL" | "CLASS";
+export type SchedulerServiceMarketingType =
+  | "STANDARD"
+  | "PROMOTION"
+  | "CAMPAIGN";
 export type SchedulerAvailabilityOwnerType =
   | "BRANCH"
   | "PROFESSIONAL"
@@ -250,6 +322,10 @@ export interface SchedulerServiceProfileDto {
   mode: SchedulerServiceMode;
   acceptsOnline: boolean;
   active: boolean;
+  listPrice: string;
+  categoryId: string;
+  marketingType: SchedulerServiceMarketingType;
+  campaignName: string | null;
   effectiveFrom: string;
   effectiveTo: string | null;
   version: number;
@@ -341,6 +417,7 @@ export interface SchedulerOperationalCatalogDto {
   branches: SchedulerBranchProfileDto[];
   professionals: SchedulerProfessionalProfileDto[];
   services: SchedulerServiceProfileDto[];
+  serviceCategories: SchedulerServiceCategoryDto[];
   resources: SchedulerResourceDto[];
   specialties: SchedulerSpecialtyDto[];
   groups: SchedulerProfessionalGroupDto[];
@@ -390,10 +467,42 @@ export interface SchedulerServiceProfileWriteDto {
   mode: SchedulerServiceMode;
   acceptsOnline: boolean;
   active: boolean;
+  listPrice: string;
+  categoryId: string;
+  marketingType: SchedulerServiceMarketingType;
+  campaignName?: string | null;
   branchProfileIds: string[];
   effectiveFrom?: string;
   effectiveTo?: string | null;
   expectedVersion?: number;
+}
+
+export interface SchedulerServiceCategoryDto {
+  id: string;
+  commerceId: string;
+  name: string;
+  description: string | null;
+  color: string;
+  active: boolean;
+  version: number;
+  effectiveFrom: string;
+  effectiveTo: string | null;
+}
+
+export interface SchedulerServiceCategoryWriteDto {
+  commerceId: string;
+  name: string;
+  description?: string | null;
+  color: string;
+  active: boolean;
+  expectedVersion?: number;
+}
+
+export interface SchedulerServiceCreateDto extends Omit<
+  SchedulerServiceProfileWriteDto,
+  "expectedVersion"
+> {
+  name: string;
 }
 
 export interface SchedulerResourceWriteDto {
@@ -488,6 +597,7 @@ export type SchedulerAppointmentStatus =
 
 export type SchedulerAppointmentOrigin =
   | "SCHEDULER"
+  | "CUSTOMER_PORTAL"
   | "POS"
   | "INTERNAL_API"
   | "IMPORT";
@@ -747,6 +857,7 @@ export interface SchedulerPackageProfileDto {
   sku: string;
   price: string;
   posStatus: "DRAFT" | "PUBLISHED" | "INACTIVE";
+  kind: "PACKAGE" | "MEMBERSHIP";
   acceptsOnline: boolean;
   simultaneous: boolean;
   sessions: number;
@@ -766,6 +877,10 @@ export interface SchedulerPackageProfileDto {
 
 export interface SchedulerPackageProfileWriteDto {
   commerceId: string;
+  name: string;
+  sku: string;
+  price: string;
+  kind: "PACKAGE" | "MEMBERSHIP";
   acceptsOnline: boolean;
   simultaneous: boolean;
   sessions: number;
@@ -781,6 +896,11 @@ export interface SchedulerPackageProfileWriteDto {
     sortOrder: number;
   }>;
 }
+
+export type SchedulerPackageProfileCreateDto = Omit<
+  SchedulerPackageProfileWriteDto,
+  "sku" | "expectedVersion"
+>;
 
 export interface SchedulerAddonProfileDto {
   id: string;
@@ -1190,9 +1310,181 @@ export interface SchedulerCustomerFieldDefinitionWriteDto {
   expectedVersion?: number;
 }
 
-export const SCHEDULER_MESSAGE_CHANNELS = ["WHATSAPP", "EMAIL", "SMS"] as const;
+export const SCHEDULER_MESSAGE_CHANNELS = [
+  "WHATSAPP",
+  "EMAIL",
+  "SMS",
+  "IN_APP",
+] as const;
 export type SchedulerMessageChannel =
   (typeof SCHEDULER_MESSAGE_CHANNELS)[number];
+
+export const SCHEDULER_NOTIFICATION_EVENTS = [
+  "APPOINTMENT_CREATED",
+  "APPOINTMENT_UPDATED",
+  "APPOINTMENT_CANCELED",
+  "APPOINTMENT_ARRIVAL",
+  "PAYMENT_RECEIVED",
+] as const;
+export type SchedulerNotificationEvent =
+  (typeof SCHEDULER_NOTIFICATION_EVENTS)[number];
+
+export const SCHEDULER_NOTIFICATION_ACTIONS = [
+  "CONFIRM",
+  "CANCEL",
+  "RESCHEDULE",
+] as const;
+export type SchedulerNotificationAction =
+  (typeof SCHEDULER_NOTIFICATION_ACTIONS)[number];
+
+export interface SchedulerNotificationRuleDto {
+  id: string;
+  commerceId: string;
+  name: string;
+  event: SchedulerNotificationEvent;
+  scope: "COMPANY" | "BRANCH" | "PROFESSIONAL";
+  branchId: string | null;
+  professionalId: string | null;
+  templateId: string;
+  channels: SchedulerMessageChannel[];
+  timingMinutes: number;
+  allowedActions: SchedulerNotificationAction[];
+  active: boolean;
+  version: number;
+  updatedAt: string;
+}
+
+export interface SchedulerNotificationRuleWriteDto {
+  commerceId: string;
+  name: string;
+  event: SchedulerNotificationEvent;
+  scope: SchedulerNotificationRuleDto["scope"];
+  branchId?: string | null;
+  professionalId?: string | null;
+  templateId: string;
+  channels: SchedulerMessageChannel[];
+  timingMinutes: number;
+  allowedActions: SchedulerNotificationAction[];
+  active?: boolean;
+  expectedVersion?: number;
+}
+
+export interface SchedulerNotificationSummaryDto {
+  monthlyLimit: number;
+  monthlyUsed: number;
+  sent: number;
+  delivered: number;
+  read: number;
+  failed: number;
+  appointmentsConfirmed: number;
+  confirmationsAttributedToNotifications: number;
+}
+
+export interface SchedulerCustomerPortalAccessChallengeDto {
+  challengeId: string;
+  destinationHint: string;
+  expiresAt: string;
+}
+
+export interface SchedulerCustomerPortalSessionDto {
+  portalToken: string;
+  expiresAt: string;
+}
+
+export interface SchedulerCustomerPortalPolicyDto {
+  minimumBookingLeadMinutes: number;
+  bookingHorizonDays: number;
+  cancellationWindowHours: number;
+  rescheduleWindowHours: number;
+  maximumReschedules: number;
+}
+
+export interface SchedulerCustomerPortalAppointmentDto {
+  id: string;
+  branchId: string;
+  branchName: string;
+  serviceProfileId: string;
+  serviceName: string;
+  professionalName: string | null;
+  startsAt: string;
+  endsAt: string;
+  status: SchedulerAppointmentStatus;
+  originalPrice: number;
+  finalPrice: number;
+  smartPricingApplied: boolean;
+  rescheduleCount: number;
+  canConfirm: boolean;
+  canCancel: boolean;
+  canReschedule: boolean;
+}
+
+export interface SchedulerCustomerPortalMembershipDto {
+  id: string;
+  name: string;
+  usedSessions: number;
+  totalSessions: number;
+  expiresAt: string | null;
+  status: "ACTIVE" | "EXHAUSTED" | "EXPIRED";
+}
+
+export interface SchedulerCustomerPortalBalanceDto {
+  id: string;
+  description: string;
+  saleAmount: number;
+  receivedAmount: number;
+  balanceAmount: number;
+  status: "OPEN" | "PAID";
+}
+
+export interface SchedulerCustomerPortalDocumentDto {
+  id: string;
+  name: string;
+  kind: "CONSENT" | "RECOMMENDATION" | "RECEIPT";
+  version: number;
+  status: "PENDING_SIGNATURE" | "SIGNED" | "AVAILABLE";
+  signedAt: string | null;
+  signerDisplayName: string | null;
+  updatedAt: string;
+}
+
+export interface SchedulerCustomerPortalServiceDto {
+  id: string;
+  name: string;
+  durationMinutes: number;
+  price: number;
+}
+
+export interface SchedulerCustomerPortalBranchDto {
+  id: string;
+  name: string;
+  address: string;
+}
+
+export interface SchedulerCustomerPortalOverviewDto {
+  customer: {
+    id: string;
+    displayName: string;
+    contactHint: string;
+  };
+  policy: SchedulerCustomerPortalPolicyDto;
+  upcomingAppointments: SchedulerCustomerPortalAppointmentDto[];
+  appointmentHistory: SchedulerCustomerPortalAppointmentDto[];
+  memberships: SchedulerCustomerPortalMembershipDto[];
+  balances: SchedulerCustomerPortalBalanceDto[];
+  documents: SchedulerCustomerPortalDocumentDto[];
+  services: SchedulerCustomerPortalServiceDto[];
+  branches: SchedulerCustomerPortalBranchDto[];
+}
+
+export interface SchedulerCustomerPortalAvailabilitySlotDto {
+  startsAt: string;
+  endsAt: string;
+  professionalProfileId: string;
+  professionalName: string;
+  originalPrice: number;
+  finalPrice: number;
+  smartPricingApplied: boolean;
+}
 
 export const SCHEDULER_CONTACT_CHANNEL_STATUSES = [
   "UNVERIFIED",
@@ -1259,6 +1551,16 @@ export interface SchedulerMessageOutboxDto {
   attempts: number;
   lastErrorCode: string | null;
   createdAt: string;
+  event?: SchedulerNotificationEvent | null;
+  customerName?: string | null;
+  branchName?: string | null;
+  templateName?: string | null;
+  appointmentStartsAt?: string | null;
+  sentAt?: string | null;
+  deliveredAt?: string | null;
+  readAt?: string | null;
+  responseAction?: SchedulerNotificationAction | null;
+  responseAt?: string | null;
 }
 
 export interface SchedulerDocumentDto {
@@ -1303,6 +1605,119 @@ export interface SchedulerMedicalRecordDto {
   fields: Record<string, unknown>;
   version: number;
   updatedAt: string;
+}
+
+export type SchedulerAestheticFieldType =
+  | "TEXT"
+  | "NUMBER"
+  | "BOOLEAN"
+  | "SELECT";
+
+export interface SchedulerAestheticFieldDefinitionDto {
+  key: string;
+  label: string;
+  type: SchedulerAestheticFieldType;
+  required: boolean;
+  options: string[];
+}
+
+export interface SchedulerAestheticCategoryDefinitionDto {
+  id: string;
+  name: string;
+  fields: SchedulerAestheticFieldDefinitionDto[];
+}
+
+export interface SchedulerAestheticRecordTemplateDto {
+  id: string;
+  commerceId: string;
+  serviceProfileId: string;
+  serviceName: string;
+  name: string;
+  version: number;
+  active: boolean;
+  categories: SchedulerAestheticCategoryDefinitionDto[];
+}
+
+export interface SchedulerAestheticVisitPhotoDto {
+  id: string;
+  kind: "BEFORE" | "AFTER" | "DETAIL";
+  area: string;
+  fileName: string;
+  mimeType: "image/jpeg" | "image/png";
+  sizeBytes: number;
+  capturedAt: string;
+}
+
+export interface SchedulerAestheticVisitCategoryDto {
+  id: string;
+  name: string;
+  fields: Array<
+    SchedulerAestheticFieldDefinitionDto & {
+      value: string | number | boolean | null;
+    }
+  >;
+}
+
+export interface SchedulerAestheticVisitRecordDto {
+  id: string;
+  customerId: string;
+  appointmentId: string;
+  appointmentAt: string;
+  branchId: string;
+  branchName: string;
+  serviceProfileId: string;
+  serviceName: string;
+  specialistProfileId: string;
+  specialistName: string;
+  templateId: string;
+  templateName: string;
+  templateVersion: number;
+  categories: SchedulerAestheticVisitCategoryDto[];
+  products: string[];
+  techniques: string[];
+  recommendations: string;
+  photos: SchedulerAestheticVisitPhotoDto[];
+  status: "DRAFT" | "SIGNED";
+  signedAt: string | null;
+  signedBy: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SchedulerAestheticEligibleAppointmentDto {
+  id: string;
+  startsAt: string;
+  branchId: string;
+  branchName: string;
+  serviceProfileId: string;
+  serviceName: string;
+  specialistProfileId: string;
+  specialistName: string;
+  templateId: string | null;
+}
+
+export interface SchedulerAestheticWorkspaceDto {
+  templates: SchedulerAestheticRecordTemplateDto[];
+  eligibleAppointments: SchedulerAestheticEligibleAppointmentDto[];
+  records: SchedulerAestheticVisitRecordDto[];
+}
+
+export interface SchedulerAestheticVisitRecordWriteDto {
+  appointmentId: string;
+  templateId: string;
+  fieldValues: Record<string, string | number | boolean | null>;
+  products: string[];
+  techniques: string[];
+  recommendations: string;
+  photos: Array<
+    Pick<
+      SchedulerAestheticVisitPhotoDto,
+      "kind" | "area" | "fileName" | "mimeType" | "sizeBytes"
+    >
+  >;
+  expectedVersion?: number;
+  authorizationToken: string;
 }
 
 export interface SchedulerSurveyQuestionWriteDto {

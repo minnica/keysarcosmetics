@@ -12,6 +12,8 @@ import { useForm } from "react-hook-form";
 import { z } from "zod";
 import {
   SCHEDULER_SETTING_SECTIONS,
+  type SchedulerCustomerFieldDefinitionDto,
+  type SchedulerCustomerFieldType,
   type SchedulerSettingScope,
   type SchedulerSettingSection,
 } from "@cosmetics/types";
@@ -27,6 +29,7 @@ import {
   AlertDialogTrigger,
   Badge,
   Button,
+  cn,
   Input,
   Label,
   Select,
@@ -40,14 +43,30 @@ import {
 import {
   Check,
   CircleHelp,
+  FileImage,
+  FileText,
   KeyRound,
   LockKeyhole,
   Plus,
   Save,
   Settings2,
   Trash2,
+  Upload,
 } from "lucide-react";
 import { schedulerApi } from "@/lib/api";
+import { SchedulerPagination } from "@/components/shared/SchedulerPagination";
+import {
+  paginateSchedulerReportRows,
+  type SchedulerReportPageSize,
+} from "@/lib/scheduler-report-presentation";
+import { schedulerDesignProposals } from "@scheduler/design-proposals";
+import type {
+  DesignAuthorizationPolicy,
+  DesignAuthorizationScopeKey,
+  DesignBranchCommercialModel,
+  DesignOperationAgent,
+  DesignOperationPurpose,
+} from "../../../design/contracts";
 import {
   schedulerAgendaSettingsChangeEvent,
   schedulerAgendaSettingsStorageKey,
@@ -55,9 +74,13 @@ import {
 } from "@/lib/scheduler-agenda-settings";
 import {
   buildSchedulerSettingLayerDocument,
+  getSchedulerCompanyLogoAsset,
   getSchedulerSettingValue,
   resolveSchedulerSettingDocumentForScope,
   schedulerSettingDefinitions,
+  schedulerCompanyLogoMaxBytes,
+  schedulerCompanyLogoMimeTypes,
+  type SchedulerCompanyLogoAsset,
   type SchedulerSettingFieldDefinition,
   validateSchedulerSettingDocument,
 } from "@/lib/scheduler-settings-presentation";
@@ -68,8 +91,388 @@ import {
   runSchedulerMutation,
   useSchedulerQuery,
 } from "./ApiState";
+import { UserAccessWorkspace } from "./UserAccessWorkspace";
 
 const SETTINGS_SECTION_CHANGE_EVENT = "scheduler-settings-section-change";
+const companyLogoMimeTypes = new Set<string>(schedulerCompanyLogoMimeTypes);
+
+function CompanyLogoField({
+  disabled,
+  field,
+  value,
+  onChange,
+}: {
+  disabled: boolean;
+  field: SchedulerSettingFieldDefinition;
+  value: unknown;
+  onChange: (value: SchedulerCompanyLogoAsset | null) => void;
+}) {
+  const asset = getSchedulerCompanyLogoAsset(value);
+  const inputId = `setting-${field.path}`;
+
+  function selectFile(file: File | undefined) {
+    if (!file) return;
+    if (!companyLogoMimeTypes.has(file.type)) {
+      toast.error("Usa un archivo PDF, JPG, PNG, WEBP o GIF.");
+      return;
+    }
+    if (file.size > schedulerCompanyLogoMaxBytes) {
+      toast.error("El logotipo debe pesar como máximo 5 MB.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => toast.error("No fue posible leer el logotipo.");
+    reader.onload = () => {
+      if (typeof reader.result !== "string") return;
+      onChange({
+        fileName: file.name,
+        mimeType: file.type,
+        dataUrl: reader.result,
+        sizeBytes: file.size,
+      });
+    };
+    reader.readAsDataURL(file);
+  }
+
+  return (
+    <div className="space-y-3 md:col-span-2">
+      <div>
+        <Label htmlFor={inputId}>{field.label}</Label>
+        <p className="settings-field-help mt-1">{field.description}</p>
+      </div>
+      <input
+        accept=".pdf,.gif,.jpeg,.jpg,.png,.webp,application/pdf,image/gif,image/jpeg,image/png,image/webp"
+        className="sr-only"
+        disabled={disabled}
+        id={inputId}
+        onChange={(event) => {
+          selectFile(event.target.files?.[0]);
+          event.target.value = "";
+        }}
+        type="file"
+      />
+      <label
+        className={cn(
+          "settings-upload cursor-pointer",
+          disabled && "cursor-not-allowed opacity-60",
+        )}
+        htmlFor={inputId}
+      >
+        <span className="settings-upload-icon">
+          <Upload className="h-5 w-5" />
+        </span>
+        <span className="font-semibold text-slate-700">
+          {asset ? "Reemplazar logotipo" : "Seleccionar logotipo"}
+        </span>
+        <span className="text-center text-xs text-slate-500">
+          PDF, JPG, PNG, WEBP o GIF · máximo 5 MB
+        </span>
+      </label>
+      {asset ? (
+        <div className="rounded-[22px] border border-[#e8ddd4] bg-white p-4">
+          <div className="settings-logo-preview relative overflow-hidden">
+            {asset.mimeType === "application/pdf" ? (
+              <object
+                aria-label={`Vista previa de ${asset.fileName}`}
+                className="h-44 w-full rounded-xl"
+                data={`${asset.dataUrl}#toolbar=0&navpanes=0&scrollbar=0`}
+                type="application/pdf"
+              >
+                <div className="flex flex-col items-center gap-2 text-slate-500">
+                  <FileText className="h-9 w-9" />
+                  <span>PDF listo para guardar</span>
+                </div>
+              </object>
+            ) : (
+              <div
+                aria-label={`Vista previa de ${asset.fileName}`}
+                className="h-40 w-full bg-contain bg-center bg-no-repeat"
+                role="img"
+                style={{
+                  backgroundImage: `url(${JSON.stringify(asset.dataUrl)})`,
+                }}
+              />
+            )}
+          </div>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-2 text-sm text-slate-600">
+              {asset.mimeType === "application/pdf" ? (
+                <FileText className="h-4 w-4 shrink-0" />
+              ) : (
+                <FileImage className="h-4 w-4 shrink-0" />
+              )}
+              <span className="truncate">{asset.fileName}</span>
+              <span className="shrink-0 text-xs text-slate-400">
+                {(asset.sizeBytes / 1024).toFixed(0)} KB
+              </span>
+            </div>
+            <Button
+              disabled={disabled}
+              onClick={() => onChange(null)}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              <Trash2 className="mr-2 h-4 w-4" /> Quitar
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+const customerFieldTypes: Array<{
+  value: SchedulerCustomerFieldType;
+  label: string;
+}> = [
+  { value: "TEXT", label: "Texto" },
+  { value: "NUMBER", label: "Número" },
+  { value: "BOOLEAN", label: "Sí / no" },
+  { value: "DATE", label: "Fecha" },
+  { value: "SELECT", label: "Selección" },
+];
+
+function questionKey(label: string): string {
+  return label
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 48);
+}
+
+function CustomerQuestionSettings({
+  commerceId,
+  branchId,
+  canManage,
+}: {
+  commerceId: string;
+  branchId: string;
+  canManage: boolean;
+}) {
+  const [label, setLabel] = useState("");
+  const [type, setType] = useState<SchedulerCustomerFieldType>("TEXT");
+  const [required, setRequired] = useState(false);
+  const [options, setOptions] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<SchedulerReportPageSize>(20);
+  const definitions = useSchedulerQuery(
+    () => schedulerApi.customerFieldDefinitions({ branchId }),
+    [branchId],
+    {
+      queryKey: "settings:customer-field-definitions",
+      branchId,
+      enabled: Boolean(branchId),
+    },
+  );
+  const definitionPagination = useMemo(
+    () => paginateSchedulerReportRows(definitions.data ?? [], page, pageSize),
+    [definitions.data, page, pageSize],
+  );
+
+  async function createQuestion() {
+    if (!label.trim() || !commerceId) return;
+    const selectOptions = options
+      .split("\n")
+      .map((option) => option.trim())
+      .filter(Boolean);
+    if (type === "SELECT" && selectOptions.length < 2) {
+      toast.error("Agrega al menos dos opciones, una por línea.");
+      return;
+    }
+    setSaving(true);
+    await runSchedulerMutation(
+      () =>
+        schedulerApi.createCustomerFieldDefinition({
+          commerceId,
+          key: questionKey(label) || `question_${Date.now()}`,
+          label: label.trim(),
+          type,
+          options: type === "SELECT" ? selectOptions : null,
+          required,
+          active: true,
+        }),
+      {
+        onSuccess: async () => {
+          setLabel("");
+          setType("TEXT");
+          setRequired(false);
+          setOptions("");
+          toast.success("Pregunta disponible en reservas y altas de cliente.");
+          await definitions.reload();
+        },
+        onError: toast.error,
+        onConflict: toast.error,
+      },
+    );
+    setSaving(false);
+  }
+
+  async function toggleQuestion(
+    definition: SchedulerCustomerFieldDefinitionDto,
+  ) {
+    setSaving(true);
+    await runSchedulerMutation(
+      () =>
+        schedulerApi.updateCustomerFieldDefinition(definition.id, {
+          commerceId: definition.commerceId,
+          key: definition.key,
+          label: definition.label,
+          type: definition.type,
+          options: definition.options,
+          required: definition.required,
+          active: !definition.active,
+          expectedVersion: definition.version,
+        }),
+      {
+        onSuccess: async () => {
+          toast.success(
+            definition.active ? "Pregunta desactivada." : "Pregunta activada.",
+          );
+          await definitions.reload();
+        },
+        onError: toast.error,
+        onConflict: toast.error,
+      },
+    );
+    setSaving(false);
+  }
+
+  return (
+    <section className="settings-card">
+      <div className="settings-card-heading">
+        <div>
+          <p className="settings-kicker">Preguntas compartidas</p>
+          <h2 className="settings-title">
+            Datos adicionales de reserva y cliente
+          </h2>
+          <p className="settings-description">
+            Una sola definición se muestra en la reserva y en el alta de
+            cliente. Las respuestas se enlazan por IDs y no duplican catálogos
+            del POS/CRM.
+          </p>
+        </div>
+        <Badge variant="outline">Cliente + cita</Badge>
+      </div>
+      <div className="grid gap-4 border-b border-[#eee6df] p-5 md:grid-cols-2 xl:grid-cols-4 sm:p-6">
+        <div className="space-y-2 xl:col-span-2">
+          <Label htmlFor="question-label">Pregunta</Label>
+          <Input
+            id="question-label"
+            onChange={(event) => setLabel(event.target.value)}
+            placeholder="Ej. Vendedor responsable"
+            value={label}
+          />
+        </div>
+        <div className="space-y-2">
+          <Label>Tipo de respuesta</Label>
+          <Select
+            onValueChange={(value) =>
+              setType(value as SchedulerCustomerFieldType)
+            }
+            value={type}
+          >
+            <SelectTrigger>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {customerFieldTypes.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <label className="flex items-center gap-3 self-end rounded-xl border border-[#dfd5cc] px-4 py-3 text-sm">
+          <input
+            checked={required}
+            className="h-4 w-4 accent-[#ad8b67]"
+            onChange={(event) => setRequired(event.target.checked)}
+            type="checkbox"
+          />{" "}
+          Obligatoria
+        </label>
+        {type === "SELECT" ? (
+          <div className="space-y-2 md:col-span-2 xl:col-span-3">
+            <Label htmlFor="question-options">Opciones, una por línea</Label>
+            <Textarea
+              id="question-options"
+              onChange={(event) => setOptions(event.target.value)}
+              placeholder={"Vendedor A\nVendedor B\nVenta de empresa"}
+              value={options}
+            />
+          </div>
+        ) : null}
+        <div className="flex items-end">
+          <Button
+            className="w-full bg-[#263649] text-white hover:bg-[#1d2b3a]"
+            disabled={!canManage || !label.trim() || saving}
+            onClick={() => void createQuestion()}
+          >
+            <Plus className="mr-2 h-4 w-4" /> Dar de alta
+          </Button>
+        </div>
+      </div>
+      <div className="divide-y divide-[#eee6df]">
+        {definitionPagination.rows.map((definition) => (
+          <div
+            className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6"
+            key={definition.id}
+          >
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="font-semibold text-[#263649]">
+                  {definition.label}
+                </p>
+                <Badge variant="outline">
+                  {
+                    customerFieldTypes.find(
+                      (item) => item.value === definition.type,
+                    )?.label
+                  }
+                </Badge>
+                {definition.required ? <Badge>Obligatoria</Badge> : null}
+                {!definition.active ? (
+                  <Badge variant="outline">Inactiva</Badge>
+                ) : null}
+              </div>
+              <p className="mt-1 text-xs text-slate-500">
+                ID {definition.id} · clave {definition.key}
+              </p>
+            </div>
+            <Button
+              disabled={!canManage || saving}
+              onClick={() => void toggleQuestion(definition)}
+              size="sm"
+              variant="outline"
+            >
+              {definition.active ? "Desactivar" : "Activar"}
+            </Button>
+          </div>
+        ))}
+        {!definitions.loading && !(definitions.data ?? []).length ? (
+          <p className="p-6 text-sm text-slate-500">
+            Aún no hay preguntas configuradas.
+          </p>
+        ) : null}
+      </div>
+      <SchedulerPagination
+        {...definitionPagination}
+        label="preguntas"
+        onPageChange={setPage}
+        onPageSizeChange={(value) => {
+          setPageSize(value);
+          setPage(1);
+        }}
+        pageSize={pageSize}
+      />
+    </section>
+  );
+}
 
 function isSettingSection(
   value: string | null,
@@ -95,6 +498,441 @@ function SettingsHeader({ section }: { section: string }) {
         </div>
       </div>
     </header>
+  );
+}
+
+function AuthorizationAgentsSettings() {
+  const [agents, setAgents] = useState<DesignOperationAgent[]>([]);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<SchedulerReportPageSize>(20);
+  const [authorizationPolicy, setAuthorizationPolicy] =
+    useState<DesignAuthorizationPolicy | null>(null);
+  const [commercialModels, setCommercialModels] = useState<
+    DesignBranchCommercialModel[]
+  >([]);
+  const [codes, setCodes] = useState<Record<string, string>>({});
+  const [localRepresentativeName, setLocalRepresentativeName] = useState("");
+  const [localRepresentativeCode, setLocalRepresentativeCode] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const [policySaving, setPolicySaving] = useState(false);
+
+  const load = useCallback(async () => {
+    if (!schedulerDesignProposals.available) return;
+    setLoading(true);
+    try {
+      const [nextAgents, nextModels, nextPolicy] = await Promise.all([
+        schedulerDesignProposals.listAuthorizationAgents(),
+        schedulerDesignProposals.listBranchCommercialModels(),
+        schedulerDesignProposals.authorizationPolicy(),
+      ]);
+      setAgents(nextAgents);
+      setCommercialModels(nextModels);
+      setAuthorizationPolicy(nextPolicy);
+    } catch (cause) {
+      toast.error(
+        cause instanceof Error
+          ? cause.message
+          : "No fue posible cargar los agentes.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const agentPagination = useMemo(
+    () => paginateSchedulerReportRows(agents, page, pageSize),
+    [agents, page, pageSize],
+  );
+
+  function toggleRoleAuthorization(
+    scopeKey: DesignAuthorizationScopeKey,
+    roleId: string,
+    enabled: boolean,
+  ) {
+    setAuthorizationPolicy((current) =>
+      current
+        ? {
+            ...current,
+            rules: current.rules.map((rule) =>
+              rule.scopeKey === scopeKey
+                ? {
+                    ...rule,
+                    roleIds: enabled
+                      ? [...new Set([...rule.roleIds, roleId])]
+                      : rule.roleIds.filter((id) => id !== roleId),
+                  }
+                : rule,
+            ),
+          }
+        : current,
+    );
+  }
+
+  async function saveRolePolicy() {
+    if (!authorizationPolicy) return;
+    setPolicySaving(true);
+    try {
+      const nextPolicy = await schedulerDesignProposals.saveAuthorizationPolicy(
+        {
+          expectedVersion: authorizationPolicy.version,
+          rules: authorizationPolicy.rules.map(({ scopeKey, roleIds }) => ({
+            scopeKey,
+            roleIds,
+          })),
+        },
+      );
+      setAuthorizationPolicy(nextPolicy);
+      toast.success("Autorizaciones por puesto actualizadas.");
+    } catch (cause) {
+      toast.error(
+        cause instanceof Error
+          ? cause.message
+          : "No fue posible actualizar las autorizaciones por puesto.",
+      );
+      await load();
+    } finally {
+      setPolicySaving(false);
+    }
+  }
+
+  function togglePermission(
+    agentId: string,
+    purpose: DesignOperationPurpose,
+    enabled: boolean,
+  ) {
+    setAgents((current) =>
+      current.map((agent) =>
+        agent.id === agentId
+          ? {
+              ...agent,
+              allowedPurposes: enabled
+                ? [...new Set([...agent.allowedPurposes, purpose])]
+                : agent.allowedPurposes.filter((item) => item !== purpose),
+            }
+          : agent,
+      ),
+    );
+  }
+
+  async function saveAgentAccess(agent: DesignOperationAgent) {
+    const code = codes[agent.id] ?? "";
+    if (code && !/^\d{4,12}$/.test(code)) {
+      toast.error("El código debe contener de 4 a 12 dígitos.");
+      return;
+    }
+    if (!code && !agent.codeConfigured) {
+      toast.error("Captura un código inicial para este agente.");
+      return;
+    }
+    setSavingId(agent.id);
+    try {
+      await schedulerDesignProposals.saveAuthorizationAgent({
+        id: agent.id,
+        externalId: agent.externalId,
+        name: agent.name,
+        role: agent.role,
+        source: agent.source,
+        active: agent.active,
+        ...(code ? { code } : {}),
+        allowedPurposes: agent.allowedPurposes,
+      });
+      setCodes((current) => ({ ...current, [agent.id]: "" }));
+      toast.success(
+        code
+          ? "Código y permisos actualizados. El valor anterior no podrá reutilizarse."
+          : "Permisos de autorización actualizados.",
+      );
+      await load();
+    } catch (cause) {
+      toast.error(
+        cause instanceof Error
+          ? cause.message
+          : "No fue posible asignar el código.",
+      );
+    } finally {
+      setSavingId(null);
+    }
+  }
+
+  async function createLocalRepresentative() {
+    const name = localRepresentativeName.trim();
+    if (name.length < 2) {
+      toast.error("Captura el nombre del representante local.");
+      return;
+    }
+    if (!/^\d{4,12}$/.test(localRepresentativeCode)) {
+      toast.error("El código debe contener de 4 a 12 dígitos.");
+      return;
+    }
+    setSavingId("new-local-representative");
+    try {
+      await schedulerDesignProposals.saveAuthorizationAgent({
+        externalId: `scheduler-local-${crypto.randomUUID()}`,
+        name,
+        role: "Vendedor local",
+        source: "SCHEDULER",
+        active: true,
+        code: localRepresentativeCode,
+        allowedPurposes: [
+          "APPOINTMENT_CREATE",
+          "APPOINTMENT_UPDATE",
+          "APPOINTMENT_STATUS_CHANGE",
+          "APPOINTMENT_COMMENT_CREATE",
+        ],
+      });
+      setLocalRepresentativeName("");
+      setLocalRepresentativeCode("");
+      toast.success("Representante local disponible para nuevas citas.");
+      await load();
+    } catch (cause) {
+      toast.error(
+        cause instanceof Error
+          ? cause.message
+          : "No fue posible crear el representante local.",
+      );
+    } finally {
+      setSavingId(null);
+    }
+  }
+
+  if (!schedulerDesignProposals.available) return null;
+
+  return (
+    <section className="settings-card mt-6">
+      <div className="settings-card-heading">
+        <div>
+          <p className="settings-kicker">Agentes y vendedores</p>
+          <h2 className="settings-title">Códigos de movimiento</h2>
+          <p className="settings-description">
+            La identidad proviene de Scheduler o del CRM/POS. Asigna un código
+            ficticio único a cada persona. Los permisos para cambiar estados y
+            registrar montos se asignan por puesto; los comentarios conservan
+            permisos personales. Las altas locales sólo se habilitan cuando
+            existe una sucursal de Agenda independiente.
+          </p>
+        </div>
+        <Badge variant="outline">Sin códigos visibles</Badge>
+      </div>
+      {authorizationPolicy ? (
+        <div className="mx-5 mb-5 rounded-2xl border border-[#e3d6c9] bg-[#fbf8f4] p-4 sm:mx-6 sm:p-5">
+          <div className="flex flex-col gap-3 border-b border-[#e9ded4] pb-4 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <p className="text-sm font-semibold text-[#263649]">
+                Autorizaciones por puesto
+              </p>
+              <p className="mt-1 max-w-3xl text-xs leading-5 text-slate-600">
+                Elige qué puestos pueden autorizar cada status o monto. Una
+                operación sin puestos queda reservada al código master; master
+                conserva acceso total aunque no esté marcado.
+              </p>
+            </div>
+            <Button
+              disabled={policySaving}
+              onClick={() => void saveRolePolicy()}
+              size="sm"
+            >
+              <Save className="mr-2 h-4 w-4" />
+              {policySaving ? "Guardando…" : "Guardar puestos"}
+            </Button>
+          </div>
+          <div className="mt-4 grid gap-4 xl:grid-cols-2">
+            {(["STATUS", "PURCHASE"] as const).map((kind) => (
+              <div className="space-y-3" key={kind}>
+                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#9b7654]">
+                  {kind === "STATUS"
+                    ? "Status de agenda"
+                    : "Compras y apartados"}
+                </p>
+                {authorizationPolicy.rules
+                  .filter((rule) => rule.kind === kind)
+                  .map((rule) => (
+                    <div
+                      className="rounded-xl border border-[#e7ddd3] bg-white p-3"
+                      key={rule.scopeKey}
+                    >
+                      <p className="text-sm font-semibold text-[#263649]">
+                        {rule.label}
+                      </p>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {authorizationPolicy.roles.map((role) => (
+                          <label
+                            className="flex min-h-9 items-center gap-2 rounded-lg border border-[#e6ddd5] px-3 py-2 text-xs font-medium text-[#344256]"
+                            key={role.id}
+                          >
+                            <input
+                              checked={rule.roleIds.includes(role.id)}
+                              className="h-4 w-4 accent-[#263649]"
+                              disabled={role.activeAgents === 0}
+                              onChange={(event) =>
+                                toggleRoleAuthorization(
+                                  rule.scopeKey,
+                                  role.id,
+                                  event.target.checked,
+                                )
+                              }
+                              type="checkbox"
+                            />
+                            <span>
+                              {role.label}
+                              <span className="ml-1 text-[10px] text-slate-400">
+                                {role.source === "POS_CRM" ? "POS" : "Agenda"}
+                              </span>
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                      {rule.roleIds.length === 0 ? (
+                        <p className="mt-2 text-xs font-medium text-amber-700">
+                          Sólo código master
+                        </p>
+                      ) : null}
+                    </div>
+                  ))}
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {commercialModels.some(
+        (model) => model.mode === "SCHEDULER_STANDALONE",
+      ) ? (
+        <div className="mx-5 mb-5 rounded-2xl border border-[#e7ddd3] bg-[#faf8f5] p-4 sm:mx-6">
+          <div className="flex flex-col gap-4 xl:flex-row xl:items-end">
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold text-[#263649]">
+                Alta de representante para Agenda independiente
+              </p>
+              <p className="mt-1 text-xs leading-5 text-slate-500">
+                Las sucursales ligadas al POS reciben vendedores del CRM. Esta
+                alta sólo cubre sucursales en modalidad Scheduler independiente.
+              </p>
+            </div>
+            <div className="grid flex-1 gap-3 sm:grid-cols-[1fr_180px_auto]">
+              <Input
+                aria-label="Nombre del representante local"
+                onChange={(event) =>
+                  setLocalRepresentativeName(event.target.value)
+                }
+                placeholder="Nombre completo"
+                value={localRepresentativeName}
+              />
+              <Input
+                aria-label="Código del representante local"
+                autoComplete="off"
+                inputMode="numeric"
+                maxLength={12}
+                onChange={(event) =>
+                  setLocalRepresentativeCode(
+                    event.target.value.replace(/\D/g, ""),
+                  )
+                }
+                placeholder="Código personal"
+                type="password"
+                value={localRepresentativeCode}
+              />
+              <Button
+                disabled={
+                  localRepresentativeName.trim().length < 2 ||
+                  localRepresentativeCode.length < 4 ||
+                  savingId === "new-local-representative"
+                }
+                onClick={() => void createLocalRepresentative()}
+              >
+                <Plus className="mr-2 h-4 w-4" />
+                Dar de alta
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      <div className="divide-y divide-[#eee6df]">
+        {loading ? (
+          <p className="p-6 text-sm text-slate-500">Cargando agentes…</p>
+        ) : null}
+        {agentPagination.rows.map((agent) => (
+          <div
+            className="grid gap-4 px-5 py-4 xl:grid-cols-[minmax(220px,1fr)_minmax(260px,1fr)_220px_auto] xl:items-center sm:px-6"
+            key={agent.id}
+          >
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="font-semibold text-[#263649]">{agent.name}</p>
+                <Badge variant="outline">{agent.source}</Badge>
+                <Badge variant="outline">
+                  {agent.codeConfigured ? "Código configurado" : "Pendiente"}
+                </Badge>
+              </div>
+              <p className="mt-1 text-xs text-slate-500">
+                {agent.role} · ID externo {agent.externalId}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-3 rounded-xl border border-[#eee6df] bg-[#faf8f5] px-3 py-2">
+              {(
+                [
+                  ["APPOINTMENT_COMMENT_CREATE", "Comentarios de cita"],
+                  ["POST_SALE_COMMENT_CREATE", "Comentarios postventa"],
+                ] as const
+              ).map(([purpose, label]) => (
+                <label
+                  className="flex items-center gap-2 text-xs font-medium text-[#263649]"
+                  key={purpose}
+                >
+                  <input
+                    checked={agent.allowedPurposes.includes(purpose)}
+                    className="h-4 w-4 accent-[#263649]"
+                    onChange={(event) =>
+                      togglePermission(agent.id, purpose, event.target.checked)
+                    }
+                    type="checkbox"
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+            <Input
+              aria-label={`Nuevo código para ${agent.name}`}
+              autoComplete="off"
+              inputMode="numeric"
+              maxLength={12}
+              onChange={(event) =>
+                setCodes((current) => ({
+                  ...current,
+                  [agent.id]: event.target.value.replace(/\D/g, ""),
+                }))
+              }
+              placeholder="Nuevo código"
+              type="password"
+              value={codes[agent.id] ?? ""}
+            />
+            <Button
+              disabled={
+                (!agent.codeConfigured && (codes[agent.id]?.length ?? 0) < 4) ||
+                savingId === agent.id
+              }
+              onClick={() => void saveAgentAccess(agent)}
+              variant="outline"
+            >
+              {savingId === agent.id ? "Guardando…" : "Guardar"}
+            </Button>
+          </div>
+        ))}
+      </div>
+      <SchedulerPagination
+        {...agentPagination}
+        label="agentes"
+        onPageChange={setPage}
+        onPageSizeChange={(value) => {
+          setPageSize(value);
+          setPage(1);
+        }}
+        pageSize={pageSize}
+      />
+    </section>
   );
 }
 
@@ -180,7 +1018,7 @@ function PersonalSecretSettings() {
   return (
     <div className="min-h-screen bg-[var(--bg-primary)]">
       <SettingsHeader section="Código personal" />
-      <main className="mx-auto max-w-4xl p-4 sm:p-6 xl:p-8">
+      <main className="w-full max-w-none p-4 sm:p-6 xl:p-8">
         <section className="settings-card">
           <div className="settings-card-heading">
             <div>
@@ -273,6 +1111,7 @@ function PersonalSecretSettings() {
             </div>
           </div>
         </section>
+        {bootstrap?.canManageAccess ? <AuthorizationAgentsSettings /> : null}
       </main>
     </div>
   );
@@ -454,6 +1293,16 @@ function SettingField({
   onChange: (path: string, value: unknown) => void;
 }) {
   const value = getSchedulerSettingValue(document, field.path);
+  if (field.kind === "logo") {
+    return (
+      <CompanyLogoField
+        disabled={disabled}
+        field={field}
+        value={value}
+        onChange={(next) => onChange(field.path, next)}
+      />
+    );
+  }
   if (field.kind === "boolean") {
     return (
       <ToggleField
@@ -686,6 +1535,11 @@ export function ApiSettingsWorkspace() {
       ) ?? [],
     [bootstrap?.authorizedBranchIds, catalog.data?.branches, commerceId],
   );
+  const selectedBranchId =
+    authorizedProfiles.find((branch) => branch.id === branchProfileId)
+      ?.branchId ??
+    authorizedProfiles[0]?.branchId ??
+    "";
   useEffect(() => {
     if (!authorizedProfiles.some((branch) => branch.id === branchProfileId))
       setBranchProfileId(authorizedProfiles[0]?.id ?? "");
@@ -777,6 +1631,8 @@ export function ApiSettingsWorkspace() {
     };
   }, [dirty]);
 
+  if (requestedSection === "users") return <UserAccessWorkspace view="users" />;
+  if (requestedSection === "roles") return <UserAccessWorkspace view="roles" />;
   if (requestedSection === "authorizations") return <PersonalSecretSettings />;
 
   function updateContext(action: () => void) {
@@ -993,6 +1849,13 @@ export function ApiSettingsWorkspace() {
           </section>
 
           {section === "agenda" ? <LocalAgendaDensity /> : null}
+          {section === "clients" ? (
+            <CustomerQuestionSettings
+              branchId={selectedBranchId}
+              canManage={Boolean(bootstrap?.canManageAccess)}
+              commerceId={commerceId}
+            />
+          ) : null}
 
           {definition.fields.length === 0 ? (
             <section className="settings-card flex min-h-[300px] items-center justify-center p-8 text-center">
